@@ -3,7 +3,8 @@
 use reflap::jff::{parse_file, parse_str, to_xml_string};
 use reflap::turing::{
     ConfigStatus, Direction, ReadPattern, RunOutcome, SimulationConfig, StepSimulator,
-    TapeOperation, Transition, TuringMachine, WriteAction, run_batch, run_fast,
+    TapeOperation, Transition, TuringMachine, WriteAction, analyze_machine,
+    find_nondeterministic_states, run_batch, run_fast,
 };
 
 /// Drives `StepSimulator` to completion (up to `max_steps`) and returns
@@ -184,6 +185,8 @@ fn fixture_1tape_ndtm_and_bfs_with_diverging_cycle() {
     let machine = parse_file("tests/fixtures/tm_1tape_ndtm.jff").unwrap();
     let cfg = SimulationConfig::default();
 
+    assert_eq!(find_nondeterministic_states(&machine, true), vec![0]);
+
     for (input, expected) in [
         ("bb", RunOutcome::Accepted),
         ("abba", RunOutcome::Accepted),
@@ -250,4 +253,78 @@ fn fixture_legacy_flat_loads_simulates_and_round_trips() {
         run_fast(&re_parsed, &["b"], &cfg).unwrap().outcome,
         RunOutcome::Rejected
     );
+}
+
+#[test]
+fn fixture_1tape_patterns_variables_and_negation_priority() {
+    let machine = parse_file("tests/fixtures/tm_1tape_patterns.jff").unwrap();
+    let cfg = SimulationConfig::default();
+
+    let cases: &[(&str, RunOutcome, Option<&str>)] = &[
+        ("a12", RunOutcome::Accepted, Some("a12a")),
+        ("b9", RunOutcome::Accepted, Some("b9b")),
+        ("c1", RunOutcome::Rejected, None),
+    ];
+
+    let batch_inputs: Vec<Vec<&str>> = cases.iter().map(|&(s, _, _)| vec![s]).collect();
+    let batch = run_batch(&machine, &batch_inputs, &cfg).unwrap();
+
+    for (idx, &(input, expected_outcome, expected_output)) in cases.iter().enumerate() {
+        let fast = run_fast(&machine, &[input], &cfg).unwrap();
+        assert_eq!(fast.outcome, expected_outcome, "mismatch on {input:?}");
+        let expected_vec = expected_output.map(|o| vec![o.to_string()]);
+        assert_eq!(fast.outputs, expected_vec);
+
+        // Batch parity (also verifies variables never leak across cases).
+        assert_eq!(batch[idx].result.outcome, fast.outcome);
+        assert_eq!(batch[idx].result.outputs, fast.outputs);
+
+        // Step parity and deterministic frontier size.
+        let (step_outcome, step_outputs, max_frontier) =
+            drive_step_simulator(&machine, &[input], cfg.clone());
+        assert_eq!(step_outcome, fast.outcome);
+        assert_eq!(step_outputs, fast.outputs);
+        assert_eq!(max_frontier, 1);
+
+        if expected_outcome == RunOutcome::Accepted {
+            assert_valid_trace(&machine, &fast.trace);
+            // Verify at q1 reading BLANK fires `□ ; x , L -> q2`, not `!□ ; ~ , R -> q1`.
+            let q1_to_q2 = fast
+                .trace
+                .windows(2)
+                .any(|w| w[0].state == 1 && w[1].state == 2);
+            assert!(q1_to_q2, "expected transition q1 -> q2 on BLANK");
+        }
+    }
+}
+
+#[test]
+fn static_analysis_across_all_fixtures() {
+    let deterministic_fixtures = [
+        "tests/fixtures/tm_1tape_anbn.jff",
+        "tests/fixtures/tm_2tape_copy.jff",
+        "tests/fixtures/tm_3tape_add.jff",
+        "tests/fixtures/tm_1tape_patterns.jff",
+        "tests/fixtures/tm_legacy_flat.jff",
+    ];
+
+    for path in deterministic_fixtures {
+        let machine = parse_file(path).unwrap();
+        let report = analyze_machine(&machine, true);
+        assert!(report.is_deterministic(), "{path} should be deterministic");
+        assert!(
+            report.unreachable_states.is_empty(),
+            "{path} should have no unreachable states"
+        );
+        assert!(
+            report.useless_states.is_empty(),
+            "{path} should have no useless states"
+        );
+    }
+
+    let ndtm = parse_file("tests/fixtures/tm_1tape_ndtm.jff").unwrap();
+    let report = analyze_machine(&ndtm, true);
+    assert_eq!(report.nondeterministic_states, vec![0]);
+    assert!(report.unreachable_states.is_empty());
+    assert!(report.useless_states.is_empty());
 }

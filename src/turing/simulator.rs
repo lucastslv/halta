@@ -66,6 +66,8 @@ pub struct BatchEntry {
     pub result: RunResult,
 }
 
+type Successor = (StateId, Vec<Tape>, BTreeMap<char, char>);
+
 /// Computes all successor `(state, tapes, vars)` triples from `config` in one step.
 ///
 /// Each matching transition clones the tape vector and branch variables once, applies
@@ -75,7 +77,7 @@ fn expand_configuration(
     machine: &TuringMachine,
     config: &Configuration,
     sim_config: &SimulationConfig,
-) -> Result<Vec<(StateId, Vec<Tape>, BTreeMap<char, char>)>, ValidationError> {
+) -> Result<Vec<Successor>, ValidationError> {
     let mut specific: Vec<&Transition> = Vec::new();
     let mut negated: Vec<&Transition> = Vec::new();
 

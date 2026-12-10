@@ -5,17 +5,18 @@ use std::path::Path;
 use reflap::jff::{JffError, parse_file, parse_str, to_xml_string};
 use reflap::turing::{BLANK, Direction, PatternError, ReadPattern, WriteAction};
 
-const P0_FIXTURES: &[&str] = &[
+const ALL_FIXTURES: &[&str] = &[
     "tests/fixtures/tm_1tape_anbn.jff",
     "tests/fixtures/tm_2tape_copy.jff",
     "tests/fixtures/tm_3tape_add.jff",
     "tests/fixtures/tm_1tape_ndtm.jff",
+    "tests/fixtures/tm_1tape_patterns.jff",
     "tests/fixtures/tm_legacy_flat.jff",
 ];
 
 #[test]
-fn round_trip_preserves_semantics_and_metadata_for_all_p0_fixtures() {
-    for path in P0_FIXTURES {
+fn round_trip_preserves_semantics_and_metadata_for_all_fixtures() {
+    for path in ALL_FIXTURES {
         let first = parse_file(Path::new(path))
             .unwrap_or_else(|e| panic!("failed to parse {path}: {e}"));
         let serialized = to_xml_string(&first)
