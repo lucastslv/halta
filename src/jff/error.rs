@@ -25,8 +25,11 @@ pub enum JffError {
     #[error("missing <type> tag in <structure>")]
     MissingTypeTag,
 
-    #[error("unsupported structure type '{0}': expected 'turing'")]
+    #[error("unsupported structure type '{0}': expected 'turing' or 'turingbb'")]
     UnsupportedStructureType(String),
+
+    #[error("cyclic building block reference on tag '<{0}>'")]
+    CyclicBlockReference(String),
 
     #[error("invalid <tapes> value '{0}': expected an integer >= 1")]
     InvalidTapeCount(String),

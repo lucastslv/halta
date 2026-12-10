@@ -1,4 +1,5 @@
-//! XML `.jff` serializer for single-tape and multi-tape Turing Machines.
+//! XML `.jff` serializer for single-tape, multi-tape, and Building Block (`turingbb`)
+//! Turing Machines.
 
 use std::fs;
 use std::io::Cursor;
@@ -8,7 +9,7 @@ use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 
 use crate::jff::error::JffError;
-use crate::turing::TuringMachine;
+use crate::turing::{StateId, TuringMachine};
 
 /// Writes a [`TuringMachine`] to disk in `.jff` XML format.
 pub fn write_file(machine: &TuringMachine, path: impl AsRef<Path>) -> Result<(), JffError> {
@@ -28,7 +29,12 @@ pub fn to_xml_string(machine: &TuringMachine) -> Result<String, JffError> {
     )))?;
 
     writer.write_event(Event::Start(BytesStart::new("structure")))?;
-    write_text_element(&mut writer, "type", None, "turing")?;
+    let structure_type = if machine.has_building_blocks() {
+        "turingbb"
+    } else {
+        "turing"
+    };
+    write_text_element(&mut writer, "type", None, structure_type)?;
 
     if machine.tape_count() > 1 {
         let count = machine.tape_count().to_string();
@@ -36,21 +42,46 @@ pub fn to_xml_string(machine: &TuringMachine) -> Result<String, JffError> {
     }
 
     writer.write_event(Event::Start(BytesStart::new("automaton")))?;
+    write_machine_body(&mut writer, machine)?;
+    writer.write_event(Event::End(BytesEnd::new("automaton")))?;
+    writer.write_event(Event::End(BytesEnd::new("structure")))?;
+
+    let mut xml = String::from_utf8(writer.into_inner().into_inner())?;
+    xml.push('\n');
+    Ok(xml)
+}
+
+fn write_machine_body(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    machine: &TuringMachine,
+) -> Result<(), JffError> {
+    let use_blocks = machine.has_building_blocks();
+    let mut submachines: Vec<(String, Option<&TuringMachine>)> = Vec::new();
 
     // States are already ordered by ascending ID via BTreeMap.
     for state in machine.states() {
-        let mut elem = BytesStart::new("state");
+        let tag_elem_name = if use_blocks { "block" } else { "state" };
+        let mut elem = BytesStart::new(tag_elem_name);
         let id_str = state.id.to_string();
         elem.push_attribute(("id", id_str.as_str()));
         elem.push_attribute(("name", state.name.as_str()));
         writer.write_event(Event::Start(elem))?;
 
+        if use_blocks {
+            let block_tag = match &state.tag {
+                Some(raw) => sanitize_xml_tag(raw, state.id),
+                None => format!("Machine{}", state.id),
+            };
+            write_text_element(writer, "tag", None, &block_tag)?;
+            submachines.push((block_tag, state.inner_machine.as_deref()));
+        }
+
         if let Some((x, y)) = state.position {
-            write_text_element(&mut writer, "x", None, &format_coord(x))?;
-            write_text_element(&mut writer, "y", None, &format_coord(y))?;
+            write_text_element(writer, "x", None, &format_coord(x))?;
+            write_text_element(writer, "y", None, &format_coord(y))?;
         }
         if let Some(label) = &state.label {
-            write_text_element(&mut writer, "label", None, label)?;
+            write_text_element(writer, "label", None, label)?;
         }
         if machine.initial_state() == Some(state.id) {
             writer.write_event(Event::Empty(BytesStart::new("initial")))?;
@@ -59,17 +90,21 @@ pub fn to_xml_string(machine: &TuringMachine) -> Result<String, JffError> {
             writer.write_event(Event::Empty(BytesStart::new("final")))?;
         }
 
-        writer.write_event(Event::End(BytesEnd::new("state")))?;
+        writer.write_event(Event::End(BytesEnd::new(tag_elem_name)))?;
     }
 
     for transition in machine.transitions() {
-        writer.write_event(Event::Start(BytesStart::new("transition")))?;
-        write_text_element(&mut writer, "from", None, &transition.from.to_string())?;
-        write_text_element(&mut writer, "to", None, &transition.to.to_string())?;
+        let mut trans_elem = BytesStart::new("transition");
+        if transition.is_block_transition {
+            trans_elem.push_attribute(("block", "true"));
+        }
+        writer.write_event(Event::Start(trans_elem))?;
+        write_text_element(writer, "from", None, &transition.from.to_string())?;
+        write_text_element(writer, "to", None, &transition.to.to_string())?;
 
         if let Some((cx, cy)) = transition.control_point {
-            write_text_element(&mut writer, "controlx", None, &format_coord(cx))?;
-            write_text_element(&mut writer, "controly", None, &format_coord(cy))?;
+            write_text_element(writer, "controlx", None, &format_coord(cx))?;
+            write_text_element(writer, "controly", None, &format_coord(cy))?;
         }
 
         let multi_tape = machine.tape_count() > 1;
@@ -80,38 +115,69 @@ pub fn to_xml_string(machine: &TuringMachine) -> Result<String, JffError> {
             // BLANK must be serialized as an empty tag, never as literal '□'.
             // Negation of BLANK (`!□`) is serialized as `!` for `.jff` compatibility.
             match op.read.to_jff_text() {
-                None => write_empty_element(&mut writer, "read", tape_attr)?,
-                Some(text) => write_text_element(&mut writer, "read", tape_attr, &text)?,
+                None => write_empty_element(writer, "read", tape_attr)?,
+                Some(text) => write_text_element(writer, "read", tape_attr, &text)?,
             }
 
-            if op.write.is_blank() {
-                write_empty_element(&mut writer, "write", tape_attr)?;
-            } else {
-                write_text_element(&mut writer, "write", tape_attr, &op.write.to_string())?;
-            }
+            // Block transitions omit `<write>` and `<move>`.
+            if !transition.is_block_transition {
+                if op.write.is_blank() {
+                    write_empty_element(writer, "write", tape_attr)?;
+                } else {
+                    write_text_element(writer, "write", tape_attr, &op.write.to_string())?;
+                }
 
-            write_text_element(&mut writer, "move", tape_attr, op.direction.as_str())?;
+                write_text_element(writer, "move", tape_attr, op.direction.as_str())?;
+            }
         }
 
         writer.write_event(Event::End(BytesEnd::new("transition")))?;
     }
 
+    for (tag_name, inner_opt) in submachines {
+        match inner_opt {
+            Some(inner) if inner.state_count() > 0 => {
+                writer.write_event(Event::Start(BytesStart::new(tag_name.as_str())))?;
+                write_machine_body(writer, inner)?;
+                writer.write_event(Event::End(BytesEnd::new(tag_name.as_str())))?;
+            }
+            _ => {
+                writer.write_event(Event::Empty(BytesStart::new(tag_name.as_str())))?;
+            }
+        }
+    }
+
     for note in machine.notes() {
         writer.write_event(Event::Start(BytesStart::new("note")))?;
-        write_text_element(&mut writer, "text", None, &note.text)?;
+        write_text_element(writer, "text", None, &note.text)?;
         if let Some((x, y)) = note.position {
-            write_text_element(&mut writer, "x", None, &format_coord(x))?;
-            write_text_element(&mut writer, "y", None, &format_coord(y))?;
+            write_text_element(writer, "x", None, &format_coord(x))?;
+            write_text_element(writer, "y", None, &format_coord(y))?;
         }
         writer.write_event(Event::End(BytesEnd::new("note")))?;
     }
 
-    writer.write_event(Event::End(BytesEnd::new("automaton")))?;
-    writer.write_event(Event::End(BytesEnd::new("structure")))?;
+    Ok(())
+}
 
-    let mut xml = String::from_utf8(writer.into_inner().into_inner())?;
-    xml.push('\n');
-    Ok(xml)
+/// Sanitizes a Building Block `<tag>` into a valid XML element name by removing
+/// invalid characters (`'`, `&`, `"`, `<`, `>`, whitespace).
+fn sanitize_xml_tag(raw: &str, fallback_id: StateId) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '&' | '"' | '<' | '>') && !c.is_whitespace())
+        .collect();
+
+    if cleaned.is_empty() {
+        return format!("Machine{fallback_id}");
+    }
+
+    let first = cleaned.chars().next().unwrap();
+    if first.is_ascii_alphabetic() || first == '_' {
+        cleaned
+    } else {
+        format!("M{cleaned}")
+    }
 }
 
 fn write_empty_element(
