@@ -78,10 +78,10 @@ pub fn to_xml_string(machine: &TuringMachine) -> Result<String, JffError> {
             let tape_attr = tape_num.as_deref();
 
             // BLANK must be serialized as an empty tag, never as literal '□'.
-            if op.read.is_blank() {
-                write_empty_element(&mut writer, "read", tape_attr)?;
-            } else {
-                write_text_element(&mut writer, "read", tape_attr, &op.read.to_string())?;
+            // Negation of BLANK (`!□`) is serialized as `!` for `.jff` compatibility.
+            match op.read.to_jff_text() {
+                None => write_empty_element(&mut writer, "read", tape_attr)?,
+                Some(text) => write_text_element(&mut writer, "read", tape_attr, &text)?,
             }
 
             if op.write.is_blank() {
