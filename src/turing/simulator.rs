@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use crate::turing::config::{SimulationConfig, ValidationError, validate_machine};
-use crate::turing::machine::{StateId, TuringMachine};
+use crate::turing::machine::{StateId, Transition, TuringMachine};
+use crate::turing::pattern::ReadPattern;
 use crate::turing::tape::Tape;
 
 /// Index identifying a configuration in a simulation arena.
@@ -67,15 +68,26 @@ pub struct BatchEntry {
 
 /// Computes all successor `(state, tapes, vars)` triples from `config` in one step.
 ///
-/// Each matching transition clones the tape vector once, applies every tape's write
-/// and head movement independently, and yields exactly one successor.
+/// Each matching transition clones the tape vector and branch variables once, applies
+/// variable assignments, applies every tape's write and head movement independently,
+/// and yields exactly one successor.
 fn expand_configuration(
     machine: &TuringMachine,
     config: &Configuration,
-) -> Vec<(StateId, Vec<Tape>, BTreeMap<char, char>)> {
-    let mut successors = Vec::new();
+    sim_config: &SimulationConfig,
+) -> Result<Vec<(StateId, Vec<Tape>, BTreeMap<char, char>)>, ValidationError> {
+    let mut specific: Vec<&Transition> = Vec::new();
+    let mut negated: Vec<&Transition> = Vec::new();
 
     for transition in machine.transitions_from(config.state) {
+        for op in &transition.operations {
+            if let ReadPattern::Assign { candidates, .. } = &op.read
+                && let Some(&conflict) = candidates.iter().find(|c| config.vars.contains_key(c))
+            {
+                return Err(ValidationError::BoundVariableUsedAsLiteral { variable: conflict });
+            }
+        }
+
         let all_match = transition
             .operations
             .iter()
@@ -86,12 +98,38 @@ fn expand_configuration(
             continue;
         }
 
+        let has_negation = transition
+            .operations
+            .iter()
+            .any(|op| op.read.is_negation());
+        if sim_config.negation_else_priority && has_negation {
+            negated.push(transition);
+        } else {
+            specific.push(transition);
+        }
+    }
+
+    let selected = if !specific.is_empty() {
+        specific
+    } else {
+        negated
+    };
+
+    let mut successors = Vec::with_capacity(selected.len());
+    for transition in selected {
         let mut next_tapes = config.tapes.clone();
-        let next_vars = config.vars.clone();
+        let mut next_vars = config.vars.clone();
+        let current_symbols: Vec<char> = next_tapes.iter().map(Tape::read).collect();
+
+        // Apply all variable assignments first so writes in this same step can reference them.
+        for (i, op) in transition.operations.iter().enumerate() {
+            if let ReadPattern::Assign { var, .. } = op.read {
+                next_vars.insert(var, current_symbols[i]);
+            }
+        }
 
         for (i, op) in transition.operations.iter().enumerate() {
-            let current = next_tapes[i].read();
-            let written = op.write.resolve(current);
+            let written = op.write.resolve_with_vars(current_symbols[i], &next_vars);
             next_tapes[i].write(written);
             next_tapes[i].move_head(op.direction);
         }
@@ -99,7 +137,7 @@ fn expand_configuration(
         successors.push((transition.to, next_tapes, next_vars));
     }
 
-    successors
+    Ok(successors)
 }
 
 fn reconstruct_trace(arena: &[Configuration], mut current: ConfigId) -> Vec<Configuration> {
@@ -180,19 +218,39 @@ impl<'a> StepSimulator<'a> {
     ///
     /// `Frozen`, `Accepted`, and `Rejected` configurations remain untouched.
     /// Returns the number of active configurations processed in this step.
+    ///
+    /// # Panics
+    /// Panics if a runtime validation error (such as reusing a bound variable as a literal
+    /// candidate in `}`) occurs. Use [`Self::try_step`] to handle such errors explicitly.
     pub fn step(&mut self) -> usize {
+        self.try_step()
+            .expect("step failed due to runtime validation error")
+    }
+
+    /// Fallible version of [`Self::step`] returning any runtime [`ValidationError`].
+    pub fn try_step(&mut self) -> Result<usize, ValidationError> {
         let current_frontier = std::mem::take(&mut self.frontier);
         let mut next_frontier = Vec::with_capacity(current_frontier.len());
         let mut processed = 0;
 
-        for id in current_frontier {
+        for (idx, &id) in current_frontier.iter().enumerate() {
             if self.arena[id].status != ConfigStatus::Active {
                 next_frontier.push(id);
                 continue;
             }
 
+            let successors = match expand_configuration(self.machine, &self.arena[id], &self.config)
+            {
+                Ok(succ) => succ,
+                Err(err) => {
+                    // Restore remaining frontier entries on error.
+                    next_frontier.extend_from_slice(&current_frontier[idx..]);
+                    self.frontier = next_frontier;
+                    return Err(err);
+                }
+            };
+
             processed += 1;
-            let successors = expand_configuration(self.machine, &self.arena[id]);
             if successors.is_empty() {
                 self.arena[id].status = if self.config.accept_by_halting {
                     ConfigStatus::Accepted
@@ -226,7 +284,7 @@ impl<'a> StepSimulator<'a> {
         }
 
         self.frontier = next_frontier;
-        processed
+        Ok(processed)
     }
 
     /// Freezes an `Active` configuration so subsequent `step()` calls ignore it.
@@ -375,7 +433,7 @@ pub fn run_fast<S: AsRef<str>>(
             });
         }
 
-        let successors = expand_configuration(machine, &arena[id]);
+        let successors = expand_configuration(machine, &arena[id], config)?;
         if successors.is_empty() {
             if config.accept_by_halting {
                 arena[id].status = ConfigStatus::Accepted;
@@ -633,5 +691,166 @@ mod tests {
         sim.reset();
         assert_eq!(sim.frontier().len(), 1);
         assert_eq!(sim.frontier()[0].step_index, 0);
+    }
+
+    #[test]
+    fn negation_else_priority_prefers_specific_over_negated() {
+        // q0 has specific `b ; B , S -> q1` and negated `!a ; X , S -> q2`.
+        let mut tm = TuringMachine::new(1).unwrap();
+        let q0 = tm.create_state();
+        let q1 = tm.create_state();
+        let q2 = tm.create_state();
+        tm.set_initial_state(q0).unwrap();
+        tm.add_final_state(q1).unwrap();
+        tm.add_final_state(q2).unwrap();
+
+        tm.add_transition(Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::Exact('b'),
+                WriteAction::Literal('B'),
+                Direction::Stay,
+            )],
+        ))
+        .unwrap();
+        tm.add_transition(Transition::new(
+            q0,
+            q2,
+            vec![TapeOperation::new(
+                ReadPattern::Not('a'),
+                WriteAction::Literal('X'),
+                Direction::Stay,
+            )],
+        ))
+        .unwrap();
+
+        // With else-priority (default), reading 'b' fires ONLY specific -> q1 ("B").
+        let priority_cfg = SimulationConfig::default();
+        let mut sim = StepSimulator::new(&tm, &["b"], priority_cfg.clone()).unwrap();
+        sim.step();
+        assert_eq!(sim.frontier().len(), 1);
+        assert_eq!(sim.frontier()[0].state, q1);
+        assert_eq!(sim.frontier()[0].outputs(), vec!["B"]);
+
+        // Reading 'c' falls back to `!a` -> q2 ("X").
+        let fallback = run_fast(&tm, &["c"], &priority_cfg).unwrap();
+        assert_eq!(fallback.outcome, RunOutcome::Accepted);
+        assert_eq!(fallback.outputs, Some(vec!["X".to_string()]));
+
+        // With priority disabled, reading 'b' branches into both q1 and q2.
+        let no_priority_cfg = SimulationConfig {
+            negation_else_priority: false,
+            ..priority_cfg
+        };
+        let mut nd_sim = StepSimulator::new(&tm, &["b"], no_priority_cfg).unwrap();
+        nd_sim.step();
+        assert_eq!(nd_sim.frontier().len(), 2);
+    }
+
+    #[test]
+    fn variable_binding_works_in_same_step_and_isolates_branches() {
+        // Branch 1: q0 --(a,b}x ; x , R)--> q1 --(□ ; x , L)--> q3 (final)
+        // Branch 2: q0 --(a ; a , R)--> q2 --(□ ; x , L)--> q3 (final) -- writes literal 'x'!
+        let mut tm = TuringMachine::new(1).unwrap();
+        let q0 = tm.create_state();
+        let q1 = tm.create_state();
+        let q2 = tm.create_state();
+        let q3 = tm.create_state();
+        tm.set_initial_state(q0).unwrap();
+        tm.add_final_state(q3).unwrap();
+
+        tm.add_transition(Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::parse("a,b}x").unwrap(),
+                WriteAction::Literal('x'),
+                Direction::Right,
+            )],
+        ))
+        .unwrap();
+        tm.add_transition(Transition::new(
+            q1,
+            q3,
+            vec![TapeOperation::new(
+                ReadPattern::Exact(BLANK),
+                WriteAction::Literal('x'),
+                Direction::Left,
+            )],
+        ))
+        .unwrap();
+        tm.add_transition(Transition::new(
+            q0,
+            q2,
+            vec![TapeOperation::new(
+                ReadPattern::Exact('a'),
+                WriteAction::Literal('a'),
+                Direction::Right,
+            )],
+        ))
+        .unwrap();
+        tm.add_transition(Transition::new(
+            q2,
+            q3,
+            vec![TapeOperation::new(
+                ReadPattern::Exact(BLANK),
+                WriteAction::Literal('x'),
+                Direction::Left,
+            )],
+        ))
+        .unwrap();
+
+        let mut sim = StepSimulator::new(&tm, &["a"], SimulationConfig::default()).unwrap();
+        sim.step();
+        assert_eq!(sim.frontier().len(), 2);
+        sim.step();
+
+        let mut outputs: Vec<String> = sim
+            .accepted_configurations()
+            .into_iter()
+            .map(|c| c.outputs()[0].clone())
+            .collect();
+        outputs.sort();
+        // Branch 1 bound x='a' -> "aa"; Branch 2 never bound x -> literal "ax".
+        assert_eq!(outputs, vec!["aa", "ax"]);
+    }
+
+    #[test]
+    fn bound_variable_used_as_literal_candidate_returns_error() {
+        let mut tm = TuringMachine::new(1).unwrap();
+        let q0 = tm.create_state();
+        let q1 = tm.create_state();
+        let q2 = tm.create_state();
+        tm.set_initial_state(q0).unwrap();
+        tm.add_final_state(q2).unwrap();
+
+        tm.add_transition(Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::parse("a}x").unwrap(),
+                WriteAction::Keep,
+                Direction::Right,
+            )],
+        ))
+        .unwrap();
+        // Reuses already-bound variable 'x' as a candidate on the left of '}'.
+        tm.add_transition(Transition::new(
+            q1,
+            q2,
+            vec![TapeOperation::new(
+                ReadPattern::parse("x,b}y").unwrap(),
+                WriteAction::Keep,
+                Direction::Right,
+            )],
+        ))
+        .unwrap();
+
+        let err = run_fast(&tm, &["ab"], &SimulationConfig::default()).unwrap_err();
+        assert_eq!(
+            err,
+            ValidationError::BoundVariableUsedAsLiteral { variable: 'x' }
+        );
     }
 }

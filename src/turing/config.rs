@@ -28,6 +28,8 @@ pub struct SimulationConfig {
     pub max_configurations: usize,
     /// Deduplicate visited `(state, tapes)` pairs in BFS to prune trivial cycles.
     pub deduplicate_visited: bool,
+    /// Treat transitions using negation (`!`) as fallback (`else`) when specific transitions match.
+    pub negation_else_priority: bool,
 }
 
 impl Default for SimulationConfig {
@@ -40,6 +42,7 @@ impl Default for SimulationConfig {
             max_steps: DEFAULT_MAX_STEPS,
             max_configurations: DEFAULT_MAX_CONFIGURATIONS,
             deduplicate_visited: false,
+            negation_else_priority: true,
         }
     }
 }
@@ -66,6 +69,10 @@ pub enum ValidationError {
     /// Number of provided tape inputs does not match `machine.tape_count()`.
     #[error("input arity mismatch: machine has {expected} tape(s), but {actual} input(s) were provided")]
     InputArityMismatch { expected: usize, actual: usize },
+
+    /// A variable already bound along this computation branch was used as a literal candidate in `}`.
+    #[error("bound variable '{variable}' cannot be used as a literal candidate on the left side of '}}'")]
+    BoundVariableUsedAsLiteral { variable: char },
 }
 
 /// Validates a [`TuringMachine`] against `config` (and optionally an input vector length).

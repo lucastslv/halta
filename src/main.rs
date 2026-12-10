@@ -120,6 +120,7 @@ impl From<&SimArgs> for SimulationConfig {
             max_steps: args.max_steps,
             max_configurations: args.max_configs,
             deduplicate_visited: args.deduplicate,
+            ..Self::default()
         }
     }
 }
