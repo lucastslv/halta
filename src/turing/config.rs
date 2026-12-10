@@ -73,6 +73,18 @@ pub enum ValidationError {
     /// A variable already bound along this computation branch was used as a literal candidate in `}`.
     #[error("bound variable '{variable}' cannot be used as a literal candidate on the left side of '}}'")]
     BoundVariableUsedAsLiteral { variable: char },
+
+    /// A non-empty Building Block sub-machine lacks an initial state.
+    #[error("building block state q{block_state} has a non-empty sub-machine with no initial state")]
+    MissingSubMachineInitialState { block_state: StateId },
+
+    /// A Building Block sub-machine has a different tape count than its enclosing machine.
+    #[error("building block state q{block_state} sub-machine has {actual} tape(s), expected {expected}")]
+    SubMachineTapeCountMismatch {
+        block_state: StateId,
+        expected: usize,
+        actual: usize,
+    },
 }
 
 /// Validates a [`TuringMachine`] against `config` (and optionally an input vector length).
@@ -85,6 +97,25 @@ pub fn validate_machine(
         return Err(ValidationError::MissingInitialState);
     }
 
+    validate_machine_body(machine, config, true)?;
+
+    if let Some(actual) = input_count
+        && actual != machine.tape_count()
+    {
+        return Err(ValidationError::InputArityMismatch {
+            expected: machine.tape_count(),
+            actual,
+        });
+    }
+
+    Ok(())
+}
+
+fn validate_machine_body(
+    machine: &TuringMachine,
+    config: &SimulationConfig,
+    is_root: bool,
+) -> Result<(), ValidationError> {
     for transition in machine.transitions() {
         if transition.operations.len() != machine.tape_count() {
             return Err(ValidationError::TransitionArityMismatch {
@@ -93,11 +124,13 @@ pub fn validate_machine(
             });
         }
 
-        if !config.allow_transitions_from_final_state && machine.is_final(transition.from) {
+        if is_root && !config.allow_transitions_from_final_state && machine.is_final(transition.from)
+        {
             return Err(ValidationError::TransitionsFromFinalState(transition.from));
         }
 
         if !config.allow_stay
+            && !transition.is_block_transition
             && transition
                 .operations
                 .iter()
@@ -110,13 +143,24 @@ pub fn validate_machine(
         }
     }
 
-    if let Some(actual) = input_count
-        && actual != machine.tape_count()
-    {
-        return Err(ValidationError::InputArityMismatch {
-            expected: machine.tape_count(),
-            actual,
-        });
+    for state in machine.states() {
+        if let Some(sub) = state.inner_machine.as_deref() {
+            if sub.tape_count() != machine.tape_count() {
+                return Err(ValidationError::SubMachineTapeCountMismatch {
+                    block_state: state.id,
+                    expected: machine.tape_count(),
+                    actual: sub.tape_count(),
+                });
+            }
+            if sub.state_count() > 0 {
+                if sub.initial_state().is_none() {
+                    return Err(ValidationError::MissingSubMachineInitialState {
+                        block_state: state.id,
+                    });
+                }
+                validate_machine_body(sub, config, false)?;
+            }
+        }
     }
 
     Ok(())
@@ -200,6 +244,22 @@ mod tests {
                 expected: 1,
                 actual: 2
             })
+        );
+    }
+
+    #[test]
+    fn rejects_non_empty_submachine_without_initial_state() {
+        let mut sub = TuringMachine::new(1).unwrap();
+        sub.create_state();
+
+        let mut root = TuringMachine::new(1).unwrap();
+        let b0 = root.create_state();
+        root.set_initial_state(b0).unwrap();
+        root.state_mut(b0).unwrap().inner_machine = Some(Box::new(sub));
+
+        assert_eq!(
+            validate_machine(&root, &SimulationConfig::default(), Some(1)),
+            Err(ValidationError::MissingSubMachineInitialState { block_state: b0 })
         );
     }
 }

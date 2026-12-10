@@ -31,13 +31,17 @@ pub enum MachineError {
     TransitionArityMismatch { expected: usize, actual: usize },
 }
 
-/// A state in a Turing Machine, with optional display and layout metadata.
+/// A state in a Turing Machine, with optional display, layout, and Building Block metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub id: StateId,
     pub name: String,
     pub label: Option<String>,
     pub position: Option<(f64, f64)>,
+    /// Optional XML `<tag>` name for a Building Block sub-machine (`turingbb`).
+    pub tag: Option<String>,
+    /// Optional embedded sub-machine (Building Block). Empty or `None` behaves as a plain state.
+    pub inner_machine: Option<Box<TuringMachine>>,
 }
 
 impl State {
@@ -48,6 +52,8 @@ impl State {
             name: format!("q{id}"),
             label: None,
             position: None,
+            tag: None,
+            inner_machine: None,
         }
     }
 
@@ -64,7 +70,16 @@ impl State {
             name,
             label: None,
             position: None,
+            tag: None,
+            inner_machine: None,
         }
+    }
+
+    /// Returns `true` if this state embeds a non-empty sub-machine.
+    pub fn has_inner_states(&self) -> bool {
+        self.inner_machine
+            .as_deref()
+            .is_some_and(|sub| sub.state_count() > 0)
     }
 }
 
@@ -111,6 +126,21 @@ impl Transition {
             to,
             operations,
             is_block_transition: false,
+            control_point: None,
+        }
+    }
+
+    /// Creates a Building Block transition (`block="true"`), keeping symbols intact and staying.
+    pub fn block(from: StateId, to: StateId, reads: Vec<ReadPattern>) -> Self {
+        let operations = reads
+            .into_iter()
+            .map(|read| TapeOperation::new(read, WriteAction::Keep, Direction::Stay))
+            .collect();
+        Self {
+            from,
+            to,
+            operations,
+            is_block_transition: true,
             control_point: None,
         }
     }
@@ -221,6 +251,20 @@ impl TuringMachine {
     /// Returns a state by ID.
     pub fn state(&self, id: StateId) -> Option<&State> {
         self.states.get(&id)
+    }
+
+    /// Returns a mutable reference to a state by ID.
+    pub fn state_mut(&mut self, id: StateId) -> Option<&mut State> {
+        self.states.get_mut(&id)
+    }
+
+    /// Returns `true` if this machine uses any Building Block features
+    /// (embedded sub-machines, block tags, or block transitions).
+    pub fn has_building_blocks(&self) -> bool {
+        self.states
+            .values()
+            .any(|s| s.inner_machine.is_some() || s.tag.is_some())
+            || self.transitions.iter().any(|t| t.is_block_transition)
     }
 
     /// Returns the display name of a state by ID.
