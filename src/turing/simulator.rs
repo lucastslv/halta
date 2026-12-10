@@ -23,9 +23,11 @@ pub enum ConfigStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Configuration {
     pub id: ConfigId,
+    /// Enclosing Building Block state IDs from root downwards (empty at root level).
+    pub stack: Vec<StateId>,
     pub state: StateId,
     pub tapes: Vec<Tape>,
-    /// Branch-scoped variable bindings (populated by P1 patterns; preserved in core).
+    /// Branch-scoped variable bindings.
     pub vars: BTreeMap<char, char>,
     pub parent: Option<ConfigId>,
     pub step_index: usize,
@@ -36,6 +38,11 @@ impl Configuration {
     /// Extracts transducer outputs from all tapes in order.
     pub fn outputs(&self) -> Vec<String> {
         self.tapes.iter().map(Tape::output).collect()
+    }
+
+    /// Returns `true` when this configuration is at the root machine level.
+    pub fn is_at_root(&self) -> bool {
+        self.stack.is_empty()
     }
 }
 
@@ -66,25 +73,38 @@ pub struct BatchEntry {
     pub result: RunResult,
 }
 
-type Successor = (StateId, Vec<Tape>, BTreeMap<char, char>);
+struct Successor {
+    stack: Vec<StateId>,
+    state: StateId,
+    tapes: Vec<Tape>,
+    vars: BTreeMap<char, char>,
+}
 
-/// Computes all successor `(state, tapes, vars)` triples from `config` in one step.
-///
-/// Each matching transition clones the tape vector and branch variables once, applies
-/// variable assignments, applies every tape's write and head movement independently,
-/// and yields exactly one successor.
-fn expand_configuration(
-    machine: &TuringMachine,
-    config: &Configuration,
+fn resolve_machine<'a>(root: &'a TuringMachine, stack: &[StateId]) -> &'a TuringMachine {
+    let mut current = root;
+    for &block_id in stack {
+        current = current
+            .state(block_id)
+            .and_then(|s| s.inner_machine.as_deref())
+            .expect("call stack must reference existing non-empty building blocks");
+    }
+    current
+}
+
+fn select_matching_transitions<'a>(
+    machine: &'a TuringMachine,
+    state: StateId,
+    tapes: &[Tape],
+    vars: &BTreeMap<char, char>,
     sim_config: &SimulationConfig,
-) -> Result<Vec<Successor>, ValidationError> {
+) -> Result<Vec<&'a Transition>, ValidationError> {
     let mut specific: Vec<&Transition> = Vec::new();
     let mut negated: Vec<&Transition> = Vec::new();
 
-    for transition in machine.transitions_from(config.state) {
+    for transition in machine.transitions_from(state) {
         for op in &transition.operations {
             if let ReadPattern::Assign { candidates, .. } = &op.read
-                && let Some(&conflict) = candidates.iter().find(|c| config.vars.contains_key(c))
+                && let Some(&conflict) = candidates.iter().find(|c| vars.contains_key(c))
             {
                 return Err(ValidationError::BoundVariableUsedAsLiteral { variable: conflict });
             }
@@ -94,7 +114,7 @@ fn expand_configuration(
             .operations
             .iter()
             .enumerate()
-            .all(|(i, op)| op.read.matches(config.tapes[i].read()));
+            .all(|(i, op)| op.read.matches(tapes[i].read()));
 
         if !all_match {
             continue;
@@ -111,35 +131,113 @@ fn expand_configuration(
         }
     }
 
-    let selected = if !specific.is_empty() {
+    Ok(if !specific.is_empty() {
         specific
     } else {
         negated
-    };
+    })
+}
 
-    let mut successors = Vec::with_capacity(selected.len());
-    for transition in selected {
-        let mut next_tapes = config.tapes.clone();
-        let mut next_vars = config.vars.clone();
-        let current_symbols: Vec<char> = next_tapes.iter().map(Tape::read).collect();
+/// Computes all successor configurations from `config` in one step.
+///
+/// Handles Building Blocks automatically:
+/// - If the current state embeds a non-empty sub-machine, descends recursively to its
+///   inner initial state.
+/// - Otherwise, matches outgoing transitions at the current level; if none match while
+///   inside a sub-machine, ascends to the parent block state and retries up to the root.
+fn expand_configuration(
+    root: &TuringMachine,
+    config: &Configuration,
+    sim_config: &SimulationConfig,
+) -> Result<Vec<Successor>, ValidationError> {
+    let current_machine = resolve_machine(root, &config.stack);
 
-        // Apply all variable assignments first so writes in this same step can reference them.
-        for (i, op) in transition.operations.iter().enumerate() {
-            if let ReadPattern::Assign { var, .. } = op.read {
-                next_vars.insert(var, current_symbols[i]);
-            }
+    // Automatic descent into non-empty Building Block sub-machines.
+    if current_machine
+        .state(config.state)
+        .is_some_and(crate::turing::machine::State::has_inner_states)
+    {
+        let mut next_stack = config.stack.clone();
+        let mut next_state = config.state;
+        let mut sub = current_machine;
+
+        while let Some(state_obj) = sub.state(next_state)
+            && state_obj.has_inner_states()
+        {
+            let inner = state_obj
+                .inner_machine
+                .as_deref()
+                .expect("has_inner_states guarantees inner_machine is Some");
+            let inner_init =
+                inner
+                    .initial_state()
+                    .ok_or(ValidationError::MissingSubMachineInitialState {
+                        block_state: next_state,
+                    })?;
+            next_stack.push(next_state);
+            next_state = inner_init;
+            sub = inner;
         }
 
-        for (i, op) in transition.operations.iter().enumerate() {
-            let written = op.write.resolve_with_vars(current_symbols[i], &next_vars);
-            next_tapes[i].write(written);
-            next_tapes[i].move_head(op.direction);
-        }
-
-        successors.push((transition.to, next_tapes, next_vars));
+        return Ok(vec![Successor {
+            stack: next_stack,
+            state: next_state,
+            tapes: config.tapes.clone(),
+            vars: config.vars.clone(),
+        }]);
     }
 
-    Ok(successors)
+    // Match transitions at the current level, ascending out of blocks if none match.
+    let mut probe_stack = config.stack.clone();
+    let mut probe_state = config.state;
+
+    loop {
+        let probe_machine = resolve_machine(root, &probe_stack);
+        let selected = select_matching_transitions(
+            probe_machine,
+            probe_state,
+            &config.tapes,
+            &config.vars,
+            sim_config,
+        )?;
+
+        if !selected.is_empty() {
+            let mut successors = Vec::with_capacity(selected.len());
+            for transition in selected {
+                let mut next_tapes = config.tapes.clone();
+                let mut next_vars = config.vars.clone();
+                let current_symbols: Vec<char> = next_tapes.iter().map(Tape::read).collect();
+
+                for (i, op) in transition.operations.iter().enumerate() {
+                    if let ReadPattern::Assign { var, .. } = op.read {
+                        next_vars.insert(var, current_symbols[i]);
+                    }
+                }
+
+                // Block transitions read without modifying the tape or moving the head.
+                if !transition.is_block_transition {
+                    for (i, op) in transition.operations.iter().enumerate() {
+                        let written = op.write.resolve_with_vars(current_symbols[i], &next_vars);
+                        next_tapes[i].write(written);
+                        next_tapes[i].move_head(op.direction);
+                    }
+                }
+
+                successors.push(Successor {
+                    stack: probe_stack.clone(),
+                    state: transition.to,
+                    tapes: next_tapes,
+                    vars: next_vars,
+                });
+            }
+            return Ok(successors);
+        }
+
+        match probe_stack.pop() {
+            Some(parent_block) => probe_state = parent_block,
+            None => return Ok(Vec::new()),
+        }
+    }
 }
 
 fn reconstruct_trace(arena: &[Configuration], mut current: ConfigId) -> Vec<Configuration> {
@@ -206,6 +304,7 @@ impl<'a> StepSimulator<'a> {
 
         self.arena.push(Configuration {
             id: 0,
+            stack: Vec::new(),
             state: initial_state,
             tapes,
             vars: BTreeMap::new(),
@@ -264,19 +363,22 @@ impl<'a> StepSimulator<'a> {
             }
 
             let next_step_index = self.arena[id].step_index + 1;
-            for (next_state, next_tapes, next_vars) in successors {
+            for succ in successors {
                 let next_id = self.arena.len();
-                let status =
-                    if self.config.accept_by_final_state && self.machine.is_final(next_state) {
-                        ConfigStatus::Accepted
-                    } else {
-                        ConfigStatus::Active
-                    };
+                let status = if self.config.accept_by_final_state
+                    && succ.stack.is_empty()
+                    && self.machine.is_final(succ.state)
+                {
+                    ConfigStatus::Accepted
+                } else {
+                    ConfigStatus::Active
+                };
                 self.arena.push(Configuration {
                     id: next_id,
-                    state: next_state,
-                    tapes: next_tapes,
-                    vars: next_vars,
+                    stack: succ.stack,
+                    state: succ.state,
+                    tapes: succ.tapes,
+                    vars: succ.vars,
                     parent: Some(id),
                     step_index: next_step_index,
                     status,
@@ -287,6 +389,32 @@ impl<'a> StepSimulator<'a> {
 
         self.frontier = next_frontier;
         Ok(processed)
+    }
+
+    /// Executes steps continuously until all active configurations return to root level
+    /// (or halt/accept, or reach `config.max_steps`).
+    ///
+    /// Returns the number of steps executed.
+    pub fn step_by_block(&mut self) -> Result<usize, ValidationError> {
+        let mut steps_taken = 0;
+
+        while steps_taken < self.config.max_steps {
+            let processed = self.try_step()?;
+            if processed == 0 {
+                break;
+            }
+            steps_taken += 1;
+
+            let any_active_inside_block = self.frontier.iter().any(|&id| {
+                let cfg = &self.arena[id];
+                cfg.status == ConfigStatus::Active && !cfg.is_at_root()
+            });
+            if !any_active_inside_block {
+                break;
+            }
+        }
+
+        Ok(steps_taken)
     }
 
     /// Freezes an `Active` configuration so subsequent `step()` calls ignore it.
@@ -395,6 +523,7 @@ pub fn run_fast<S: AsRef<str>>(
     let mut arena = Vec::new();
     arena.push(Configuration {
         id: 0,
+        stack: Vec::new(),
         state: initial_state,
         tapes: initial_tapes,
         vars: BTreeMap::new(),
@@ -406,6 +535,7 @@ pub fn run_fast<S: AsRef<str>>(
     let mut visited = HashSet::new();
     if config.deduplicate_visited {
         visited.insert((
+            arena[0].stack.clone(),
             arena[0].state,
             arena[0].tapes.clone(),
             arena[0].vars.clone(),
@@ -422,7 +552,11 @@ pub fn run_fast<S: AsRef<str>>(
         let step_index = arena[id].step_index;
         max_step_seen = max_step_seen.max(step_index);
 
-        if config.accept_by_final_state && machine.is_final(arena[id].state) {
+        // Only root-level final states accept the global machine.
+        if config.accept_by_final_state
+            && arena[id].is_at_root()
+            && machine.is_final(arena[id].state)
+        {
             arena[id].status = ConfigStatus::Accepted;
             let outputs = arena[id].outputs();
             let trace = reconstruct_trace(&arena, id);
@@ -458,9 +592,14 @@ pub fn run_fast<S: AsRef<str>>(
             continue;
         }
 
-        for (next_state, next_tapes, next_vars) in successors {
+        for succ in successors {
             if config.deduplicate_visited
-                && !visited.insert((next_state, next_tapes.clone(), next_vars.clone()))
+                && !visited.insert((
+                    succ.stack.clone(),
+                    succ.state,
+                    succ.tapes.clone(),
+                    succ.vars.clone(),
+                ))
             {
                 continue;
             }
@@ -473,9 +612,10 @@ pub fn run_fast<S: AsRef<str>>(
             let next_id = arena.len();
             arena.push(Configuration {
                 id: next_id,
-                state: next_state,
-                tapes: next_tapes,
-                vars: next_vars,
+                stack: succ.stack,
+                state: succ.state,
+                tapes: succ.tapes,
+                vars: succ.vars,
                 parent: Some(id),
                 step_index: step_index + 1,
                 status: ConfigStatus::Active,
@@ -854,5 +994,126 @@ mod tests {
             err,
             ValidationError::BoundVariableUsedAsLiteral { variable: 'x' }
         );
+    }
+
+    #[test]
+    fn building_blocks_descent_ascent_block_transition_and_step_by_block() {
+        // Sub-machine ShiftPastZeros: moves right over '0's, converting them to '1'.
+        let mut shift = TuringMachine::new(1).unwrap();
+        let s0 = shift.create_state();
+        shift.set_initial_state(s0).unwrap();
+        shift
+            .add_transition(Transition::new(
+                s0,
+                s0,
+                vec![TapeOperation::new(
+                    ReadPattern::Exact('0'),
+                    WriteAction::Literal('1'),
+                    Direction::Right,
+                )],
+            ))
+            .unwrap();
+
+        // Root machine: ShiftRight (initial) --(block: a)--> Done (final).
+        let mut root = TuringMachine::new(1).unwrap();
+        let b0 = root.create_state();
+        let b1 = root.create_state();
+        root.set_initial_state(b0).unwrap();
+        root.add_final_state(b1).unwrap();
+        root.state_mut(b0).unwrap().inner_machine = Some(Box::new(shift));
+        root.add_transition(Transition::block(b0, b1, vec![ReadPattern::Exact('a')]))
+            .unwrap();
+
+        let cfg = SimulationConfig::default();
+        // Fast run on "00ab": converts 00 -> 11, block transition reads 'a' without moving head -> output "ab".
+        let fast = run_fast(&root, &["00ab"], &cfg).unwrap();
+        assert_eq!(fast.outcome, RunOutcome::Accepted);
+        assert_eq!(fast.outputs, Some(vec!["ab".to_string()]));
+
+        // Fast run on "00c": block halts on 'c', root block transition expects 'a' -> Rejected.
+        let rejected = run_fast(&root, &["00c"], &cfg).unwrap();
+        assert_eq!(rejected.outcome, RunOutcome::Rejected);
+
+        // Step-by-block completes the entire block in one call and lands at root final state b1.
+        let mut sim = StepSimulator::new(&root, &["00ab"], cfg).unwrap();
+        let steps = sim.step_by_block().unwrap();
+        assert_eq!(steps, 4); // descend + 2 inner moves + ascend/block transition
+        assert!(sim.has_accepted());
+        let accepted = sim.accepted_configurations()[0];
+        assert!(accepted.is_at_root());
+        assert_eq!(accepted.state, b1);
+        assert_eq!(accepted.outputs(), vec!["ab"]);
+    }
+
+    #[test]
+    fn building_block_internal_final_state_does_not_accept_globally() {
+        // Inner sub-machine marks its own state as final, but root has NO final states.
+        let mut inner = TuringMachine::new(1).unwrap();
+        let s0 = inner.create_state();
+        let s1 = inner.create_state();
+        inner.set_initial_state(s0).unwrap();
+        inner.add_final_state(s1).unwrap();
+        inner
+            .add_transition(Transition::new(
+                s0,
+                s1,
+                vec![TapeOperation::new(
+                    ReadPattern::Exact('a'),
+                    WriteAction::Literal('a'),
+                    Direction::Right,
+                )],
+            ))
+            .unwrap();
+
+        let mut root = TuringMachine::new(1).unwrap();
+        let b0 = root.create_state();
+        root.set_initial_state(b0).unwrap();
+        root.state_mut(b0).unwrap().inner_machine = Some(Box::new(inner));
+
+        // Even though inner reached s1 (final inside inner), root is not final -> Rejected!
+        let res = run_fast(&root, &["a"], &SimulationConfig::default()).unwrap();
+        assert_eq!(res.outcome, RunOutcome::Rejected);
+    }
+
+    #[test]
+    fn nested_building_blocks_descend_and_ascend_multiple_levels() {
+        // Level 2 (innermost): replaces 'a' with 'b' and moves right.
+        let mut inner = TuringMachine::new(1).unwrap();
+        let i0 = inner.create_state();
+        inner.set_initial_state(i0).unwrap();
+        inner
+            .add_transition(Transition::new(
+                i0,
+                i0,
+                vec![TapeOperation::new(
+                    ReadPattern::Exact('a'),
+                    WriteAction::Literal('b'),
+                    Direction::Right,
+                )],
+            ))
+            .unwrap();
+
+        // Level 1 (outer): embeds `inner` at state o0, has no transitions of its own.
+        let mut outer = TuringMachine::new(1).unwrap();
+        let o0 = outer.create_state();
+        outer.set_initial_state(o0).unwrap();
+        outer.state_mut(o0).unwrap().inner_machine = Some(Box::new(inner));
+
+        // Level 0 (root): r0 (embeds outer) --(block: c)--> r1 (final).
+        let mut root = TuringMachine::new(1).unwrap();
+        let r0 = root.create_state();
+        let r1 = root.create_state();
+        root.set_initial_state(r0).unwrap();
+        root.add_final_state(r1).unwrap();
+        root.state_mut(r0).unwrap().inner_machine = Some(Box::new(outer));
+        root.add_transition(Transition::block(r0, r1, vec![ReadPattern::Exact('c')]))
+            .unwrap();
+
+        let fast = run_fast(&root, &["aac!"], &SimulationConfig::default()).unwrap();
+        assert_eq!(fast.outcome, RunOutcome::Accepted);
+        assert_eq!(fast.outputs, Some(vec!["c!".to_string()]));
+        // Descend straight to depth 2 (`[r0, o0]`), run 2 steps, ascend 2 levels and fire r0 -> r1.
+        assert_eq!(fast.trace[1].stack, vec![r0, o0]);
+        assert_eq!(fast.trace.last().unwrap().stack, Vec::<StateId>::new());
     }
 }
