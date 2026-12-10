@@ -257,6 +257,14 @@ fn execute(cli: Cli) -> Result<(), String> {
                 .collect();
 
             println!("Valid Turing Machine: {}", file.display());
+            println!(
+                "Type: {}",
+                if machine.has_building_blocks() {
+                    "turingbb (Building Blocks)"
+                } else {
+                    "turing"
+                }
+            );
             println!("Tapes: {}", machine.tape_count());
             println!(
                 "States: {} (initial: {}, final: [{}])",
@@ -289,7 +297,12 @@ fn execute(cli: Cli) -> Result<(), String> {
 
             println!("Machine: {}", file.display());
             println!(
-                "Structure: {} tape(s), {} state(s), {} transition(s)",
+                "Structure: {} ({} tape(s), {} state(s), {} transition(s))",
+                if machine.has_building_blocks() {
+                    "turingbb"
+                } else {
+                    "turing"
+                },
                 machine.tape_count(),
                 machine.state_count(),
                 machine.transitions().len()
@@ -408,20 +421,46 @@ fn format_vars(cfg: &Configuration) -> String {
     format!(" | vars={{{}}}", bindings.join(", "))
 }
 
+fn format_state_path(machine: &TuringMachine, stack: &[StateId], state: StateId) -> String {
+    let mut parts = Vec::with_capacity(stack.len() + 1);
+    let mut current = machine;
+
+    for &block_id in stack {
+        let name = current
+            .state_name(block_id)
+            .map_or_else(|| format!("q{block_id}"), ToString::to_string);
+        parts.push(name);
+        if let Some(sub) = current
+            .state(block_id)
+            .and_then(|s| s.inner_machine.as_deref())
+        {
+            current = sub;
+        } else {
+            break;
+        }
+    }
+
+    let leaf = current
+        .state_name(state)
+        .map_or_else(|| format!("q{state}"), ToString::to_string);
+    parts.push(leaf);
+    parts.join("::")
+}
+
 fn print_trace(machine: &TuringMachine, trace: &[Configuration]) {
     for cfg in trace {
-        let state_name = machine.state_name(cfg.state).unwrap_or("?");
+        let state_path = format_state_path(machine, &cfg.stack, cfg.state);
         let vars_suffix = format_vars(cfg);
         if cfg.tapes.len() == 1 {
             println!(
-                "  step {:>3} | {:<6} | {}{}",
+                "  step {:>3} | {:<16} | {}{}",
                 cfg.step_index,
-                state_name,
+                state_path,
                 cfg.tapes[0].format_window(1),
                 vars_suffix
             );
         } else {
-            println!("  step {:>3} | {}{}", cfg.step_index, state_name, vars_suffix);
+            println!("  step {:>3} | {}{}", cfg.step_index, state_path, vars_suffix);
             for (i, tape) in cfg.tapes.iter().enumerate() {
                 println!("    tape {}: {}", i + 1, tape.format_window(1));
             }
