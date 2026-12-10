@@ -225,6 +225,15 @@ impl TuringMachine {
         next_id
     }
 
+    /// Allocates and inserts a new state positioned at `(x, y)`.
+    pub fn create_state_at(&mut self, x: f64, y: f64) -> StateId {
+        let id = self.create_state();
+        if let Some(state) = self.states.get_mut(&id) {
+            state.position = Some((x, y));
+        }
+        id
+    }
+
     /// Inserts an explicit [`State`], returning an error if its ID is already taken.
     pub fn add_state(&mut self, mut state: State) -> Result<(), MachineError> {
         if self.states.contains_key(&state.id) {
@@ -354,6 +363,53 @@ impl TuringMachine {
         &self.transitions
     }
 
+    /// Returns a mutable reference to the transition at `index`.
+    pub fn transition_mut(&mut self, index: usize) -> Option<&mut Transition> {
+        self.transitions.get_mut(index)
+    }
+
+    /// Removes and returns the transition at `index`.
+    pub fn remove_transition(&mut self, index: usize) -> Option<Transition> {
+        (index < self.transitions.len()).then(|| self.transitions.remove(index))
+    }
+
+    /// Replaces the transition at `index` after validating endpoints, arity, and
+    /// semantic uniqueness against all other transitions.
+    ///
+    /// Returns `Ok(true)` if updated, or `Ok(false)` if `index` is out of bounds or
+    /// another transition is already semantically identical.
+    pub fn update_transition(
+        &mut self,
+        index: usize,
+        updated: Transition,
+    ) -> Result<bool, MachineError> {
+        if index >= self.transitions.len() {
+            return Ok(false);
+        }
+        if updated.operations.len() != self.tape_count {
+            return Err(MachineError::TransitionArityMismatch {
+                expected: self.tape_count,
+                actual: updated.operations.len(),
+            });
+        }
+        if !self.states.contains_key(&updated.from) {
+            return Err(MachineError::UnknownState(updated.from));
+        }
+        if !self.states.contains_key(&updated.to) {
+            return Err(MachineError::UnknownState(updated.to));
+        }
+        if self
+            .transitions
+            .iter()
+            .enumerate()
+            .any(|(i, existing)| i != index && existing.semantic_eq(&updated))
+        {
+            return Ok(false);
+        }
+        self.transitions[index] = updated;
+        Ok(true)
+    }
+
     /// Iterates over all transitions originating from `state_id`.
     pub fn transitions_from(&self, state_id: StateId) -> impl Iterator<Item = &Transition> {
         self.transitions.iter().filter(move |t| t.from == state_id)
@@ -367,6 +423,16 @@ impl TuringMachine {
     /// Returns all notes attached to the machine.
     pub fn notes(&self) -> &[Note] {
         &self.notes
+    }
+
+    /// Returns a mutable reference to all notes attached to the machine.
+    pub fn notes_mut(&mut self) -> &mut Vec<Note> {
+        &mut self.notes
+    }
+
+    /// Removes and returns the note at `index`.
+    pub fn remove_note(&mut self, index: usize) -> Option<Note> {
+        (index < self.notes.len()).then(|| self.notes.remove(index))
     }
 }
 
@@ -471,5 +537,64 @@ mod tests {
             ],
         );
         assert_eq!(t3.to_string(), format!("a ; a , R | {BLANK} ; a , R | ~ ; ~ , S"));
+    }
+
+    #[test]
+    fn supports_editing_states_transitions_and_notes() {
+        let mut tm = TuringMachine::new(1).unwrap();
+        let q0 = tm.create_state_at(10.0, 20.0);
+        let q1 = tm.create_state_at(100.0, 20.0);
+        assert_eq!(tm.state(q0).unwrap().position, Some((10.0, 20.0)));
+
+        let t0 = Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::Exact('a'),
+                WriteAction::Literal('b'),
+                Direction::Right,
+            )],
+        );
+        let t1 = Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::Exact('c'),
+                WriteAction::Literal('d'),
+                Direction::Left,
+            )],
+        );
+        tm.add_transition(t0.clone()).unwrap();
+        tm.add_transition(t1.clone()).unwrap();
+
+        // Updating index 1 to match index 0 semantically is rejected as duplicate.
+        assert_eq!(tm.update_transition(1, t0), Ok(false));
+
+        // Updating index 1 to a distinct rule succeeds.
+        let t1_updated = Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::Exact('x'),
+                WriteAction::Keep,
+                Direction::Stay,
+            )],
+        );
+        assert_eq!(tm.update_transition(1, t1_updated.clone()), Ok(true));
+        assert_eq!(tm.transitions()[1], t1_updated);
+
+        tm.transition_mut(0).unwrap().control_point = Some((55.0, 5.0));
+        assert_eq!(tm.transitions()[0].control_point, Some((55.0, 5.0)));
+        assert!(tm.remove_transition(1).is_some());
+        assert_eq!(tm.transitions().len(), 1);
+
+        tm.add_note(Note {
+            text: "hello".to_string(),
+            position: Some((5.0, 5.0)),
+        });
+        tm.notes_mut()[0].text = "updated".to_string();
+        assert_eq!(tm.notes()[0].text, "updated");
+        assert!(tm.remove_note(0).is_some());
+        assert!(tm.notes().is_empty());
     }
 }

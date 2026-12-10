@@ -173,8 +173,17 @@ impl Tape {
         parts.join(" ")
     }
 
-    fn cell_at(&self, pos: isize) -> char {
+    /// Reads the symbol at absolute tape coordinate `pos`, returning [`BLANK`]
+    /// for unwritten cells.
+    pub fn cell_at(&self, pos: isize) -> char {
         self.index_of(pos).map_or(BLANK, |idx| self.cells[idx])
+    }
+
+    /// Returns the inclusive `(min_pos, max_pos)` world coordinates of non-blank cells,
+    /// or `None` if the tape is entirely blank.
+    pub fn content_bounds(&self) -> Option<(isize, isize)> {
+        let (first, last) = self.non_blank_bounds()?;
+        Some((self.origin + first as isize, self.origin + last as isize))
     }
 
     fn index_of(&self, pos: isize) -> Option<usize> {
@@ -327,5 +336,26 @@ mod tests {
         let mut head_b = Tape::new("ab");
         head_b.move_head(Direction::Right);
         assert_ne!(head_a, head_b);
+    }
+
+    #[test]
+    fn cell_at_and_content_bounds_report_world_coordinates() {
+        let mut tape = Tape::new("");
+        assert_eq!(tape.content_bounds(), None);
+        assert_eq!(tape.cell_at(-5), BLANK);
+
+        tape.move_head(Direction::Left);
+        tape.move_head(Direction::Left);
+        tape.write('x');
+        tape.move_head(Direction::Right);
+        tape.move_head(Direction::Right);
+        tape.move_head(Direction::Right);
+        tape.write('y');
+
+        assert_eq!(tape.content_bounds(), Some((-2, 1)));
+        assert_eq!(tape.cell_at(-2), 'x');
+        assert_eq!(tape.cell_at(0), BLANK);
+        assert_eq!(tape.cell_at(1), 'y');
+        assert_eq!(tape.cell_at(99), BLANK);
     }
 }

@@ -18,7 +18,7 @@ pub use config::{
 pub use machine::{MachineError, Note, State, StateId, TapeOperation, Transition, TuringMachine};
 pub use pattern::{PatternError, ReadPattern, WriteAction};
 pub use simulator::{
-    BatchEntry, ConfigId, ConfigStatus, Configuration, RunOutcome, RunResult, StepSimulator,
-    run_batch, run_fast,
+    BatchEntry, ConfigId, ConfigStatus, Configuration, OwnedStepSimulator, RunOutcome, RunResult,
+    StepSimulator, run_batch, run_fast,
 };
 pub use tape::{BLANK, Direction, DirectionError, Tape};

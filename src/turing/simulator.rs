@@ -1,6 +1,7 @@
 //! Unified deterministic and non-deterministic Turing Machine simulation engine.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use crate::turing::config::{SimulationConfig, ValidationError, validate_machine};
 use crate::turing::machine::{StateId, Transition, TuringMachine};
@@ -30,6 +31,8 @@ pub struct Configuration {
     /// Branch-scoped variable bindings.
     pub vars: BTreeMap<char, char>,
     pub parent: Option<ConfigId>,
+    /// Index into the root machine's `transitions()` that produced this configuration, if any.
+    pub last_transition: Option<usize>,
     pub step_index: usize,
     pub status: ConfigStatus,
 }
@@ -78,6 +81,7 @@ struct Successor {
     state: StateId,
     tapes: Vec<Tape>,
     vars: BTreeMap<char, char>,
+    last_transition: Option<usize>,
 }
 
 fn resolve_machine<'a>(root: &'a TuringMachine, stack: &[StateId]) -> &'a TuringMachine {
@@ -97,11 +101,16 @@ fn select_matching_transitions<'a>(
     tapes: &[Tape],
     vars: &BTreeMap<char, char>,
     sim_config: &SimulationConfig,
-) -> Result<Vec<&'a Transition>, ValidationError> {
-    let mut specific: Vec<&Transition> = Vec::new();
-    let mut negated: Vec<&Transition> = Vec::new();
+) -> Result<Vec<(usize, &'a Transition)>, ValidationError> {
+    let mut specific: Vec<(usize, &Transition)> = Vec::new();
+    let mut negated: Vec<(usize, &Transition)> = Vec::new();
 
-    for transition in machine.transitions_from(state) {
+    for (idx, transition) in machine
+        .transitions()
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.from == state)
+    {
         for op in &transition.operations {
             if let ReadPattern::Assign { candidates, .. } = &op.read
                 && let Some(&conflict) = candidates.iter().find(|c| vars.contains_key(c))
@@ -125,9 +134,9 @@ fn select_matching_transitions<'a>(
             .iter()
             .any(|op| op.read.is_negation());
         if sim_config.negation_else_priority && has_negation {
-            negated.push(transition);
+            negated.push((idx, transition));
         } else {
-            specific.push(transition);
+            specific.push((idx, transition));
         }
     }
 
@@ -184,6 +193,7 @@ fn expand_configuration(
             state: next_state,
             tapes: config.tapes.clone(),
             vars: config.vars.clone(),
+            last_transition: None,
         }]);
     }
 
@@ -203,7 +213,7 @@ fn expand_configuration(
 
         if !selected.is_empty() {
             let mut successors = Vec::with_capacity(selected.len());
-            for transition in selected {
+            for (transition_idx, transition) in selected {
                 let mut next_tapes = config.tapes.clone();
                 let mut next_vars = config.vars.clone();
                 let current_symbols: Vec<char> = next_tapes.iter().map(Tape::read).collect();
@@ -228,6 +238,7 @@ fn expand_configuration(
                     state: transition.to,
                     tapes: next_tapes,
                     vars: next_vars,
+                    last_transition: probe_stack.is_empty().then_some(transition_idx),
                 });
             }
             return Ok(successors);
@@ -254,49 +265,41 @@ fn reconstruct_trace(arena: &[Configuration], mut current: ConfigId) -> Vec<Conf
     trace
 }
 
-/// Interactive step-by-step Turing Machine simulator supporting branching,
-/// freezing/thawing, removal, reset, and full ancestor trace reconstruction.
 #[derive(Debug, Clone)]
-pub struct StepSimulator<'a> {
-    machine: &'a TuringMachine,
+struct StepCore {
     config: SimulationConfig,
     initial_inputs: Vec<String>,
     arena: Vec<Configuration>,
     frontier: Vec<ConfigId>,
 }
 
-impl<'a> StepSimulator<'a> {
-    /// Creates a new step-by-step simulator after validating the machine and inputs.
-    pub fn new<S: AsRef<str>>(
-        machine: &'a TuringMachine,
+impl StepCore {
+    fn new<S: AsRef<str>>(
+        machine: &TuringMachine,
         inputs: &[S],
         config: SimulationConfig,
     ) -> Result<Self, ValidationError> {
         validate_machine(machine, &config, Some(inputs.len()))?;
-
         let initial_inputs: Vec<String> = inputs.iter().map(|s| s.as_ref().to_string()).collect();
-        let mut sim = Self {
-            machine,
+        let mut core = Self {
             config,
             initial_inputs,
             arena: Vec::new(),
             frontier: Vec::new(),
         };
-        sim.reset();
-        Ok(sim)
+        core.reset(machine);
+        Ok(core)
     }
 
-    /// Resets the simulator back to the initial configuration `C_0`.
-    pub fn reset(&mut self) {
+    fn reset(&mut self, machine: &TuringMachine) {
         self.arena.clear();
         self.frontier.clear();
 
-        let initial_state = self
-            .machine
+        let initial_state = machine
             .initial_state()
             .expect("validated machine must have an initial state");
         let tapes = self.initial_inputs.iter().map(|s| Tape::new(s)).collect();
-        let status = if self.config.accept_by_final_state && self.machine.is_final(initial_state) {
+        let status = if self.config.accept_by_final_state && machine.is_final(initial_state) {
             ConfigStatus::Accepted
         } else {
             ConfigStatus::Active
@@ -309,27 +312,14 @@ impl<'a> StepSimulator<'a> {
             tapes,
             vars: BTreeMap::new(),
             parent: None,
+            last_transition: None,
             step_index: 0,
             status,
         });
         self.frontier.push(0);
     }
 
-    /// Advances all `Active` configurations in the frontier by 1 step.
-    ///
-    /// `Frozen`, `Accepted`, and `Rejected` configurations remain untouched.
-    /// Returns the number of active configurations processed in this step.
-    ///
-    /// # Panics
-    /// Panics if a runtime validation error (such as reusing a bound variable as a literal
-    /// candidate in `}`) occurs. Use [`Self::try_step`] to handle such errors explicitly.
-    pub fn step(&mut self) -> usize {
-        self.try_step()
-            .expect("step failed due to runtime validation error")
-    }
-
-    /// Fallible version of [`Self::step`] returning any runtime [`ValidationError`].
-    pub fn try_step(&mut self) -> Result<usize, ValidationError> {
+    fn try_step(&mut self, machine: &TuringMachine) -> Result<usize, ValidationError> {
         let current_frontier = std::mem::take(&mut self.frontier);
         let mut next_frontier = Vec::with_capacity(current_frontier.len());
         let mut processed = 0;
@@ -340,11 +330,9 @@ impl<'a> StepSimulator<'a> {
                 continue;
             }
 
-            let successors = match expand_configuration(self.machine, &self.arena[id], &self.config)
-            {
+            let successors = match expand_configuration(machine, &self.arena[id], &self.config) {
                 Ok(succ) => succ,
                 Err(err) => {
-                    // Restore remaining frontier entries on error.
                     next_frontier.extend_from_slice(&current_frontier[idx..]);
                     self.frontier = next_frontier;
                     return Err(err);
@@ -367,7 +355,7 @@ impl<'a> StepSimulator<'a> {
                 let next_id = self.arena.len();
                 let status = if self.config.accept_by_final_state
                     && succ.stack.is_empty()
-                    && self.machine.is_final(succ.state)
+                    && machine.is_final(succ.state)
                 {
                     ConfigStatus::Accepted
                 } else {
@@ -380,6 +368,7 @@ impl<'a> StepSimulator<'a> {
                     tapes: succ.tapes,
                     vars: succ.vars,
                     parent: Some(id),
+                    last_transition: succ.last_transition,
                     step_index: next_step_index,
                     status,
                 });
@@ -391,15 +380,11 @@ impl<'a> StepSimulator<'a> {
         Ok(processed)
     }
 
-    /// Executes steps continuously until all active configurations return to root level
-    /// (or halt/accept, or reach `config.max_steps`).
-    ///
-    /// Returns the number of steps executed.
-    pub fn step_by_block(&mut self) -> Result<usize, ValidationError> {
+    fn step_by_block(&mut self, machine: &TuringMachine) -> Result<usize, ValidationError> {
         let mut steps_taken = 0;
 
         while steps_taken < self.config.max_steps {
-            let processed = self.try_step()?;
+            let processed = self.try_step(machine)?;
             if processed == 0 {
                 break;
             }
@@ -417,8 +402,7 @@ impl<'a> StepSimulator<'a> {
         Ok(steps_taken)
     }
 
-    /// Freezes an `Active` configuration so subsequent `step()` calls ignore it.
-    pub fn freeze(&mut self, id: ConfigId) -> bool {
+    fn freeze(&mut self, id: ConfigId) -> bool {
         if let Some(cfg) = self.arena.get_mut(id)
             && cfg.status == ConfigStatus::Active
         {
@@ -428,8 +412,7 @@ impl<'a> StepSimulator<'a> {
         false
     }
 
-    /// Thaws a `Frozen` configuration back to `Active`.
-    pub fn thaw(&mut self, id: ConfigId) -> bool {
+    fn thaw(&mut self, id: ConfigId) -> bool {
         if let Some(cfg) = self.arena.get_mut(id)
             && cfg.status == ConfigStatus::Frozen
         {
@@ -439,28 +422,24 @@ impl<'a> StepSimulator<'a> {
         false
     }
 
-    /// Removes a configuration from the current frontier.
-    pub fn remove(&mut self, id: ConfigId) -> bool {
+    fn remove(&mut self, id: ConfigId) -> bool {
         let before = self.frontier.len();
         self.frontier.retain(|&entry| entry != id);
         self.frontier.len() != before
     }
 
-    /// Returns all configurations currently on the frontier.
-    pub fn frontier(&self) -> Vec<&Configuration> {
+    fn frontier(&self) -> Vec<&Configuration> {
         self.frontier.iter().map(|&id| &self.arena[id]).collect()
     }
 
-    /// Returns the number of `Active` configurations on the frontier.
-    pub fn active_count(&self) -> usize {
+    fn active_count(&self) -> usize {
         self.frontier
             .iter()
             .filter(|&&id| self.arena[id].status == ConfigStatus::Active)
             .count()
     }
 
-    /// Returns all `Accepted` configurations currently on the frontier.
-    pub fn accepted_configurations(&self) -> Vec<&Configuration> {
+    fn accepted_configurations(&self) -> Vec<&Configuration> {
         self.frontier
             .iter()
             .filter_map(|&id| {
@@ -470,25 +449,21 @@ impl<'a> StepSimulator<'a> {
             .collect()
     }
 
-    /// Returns `true` if any configuration on the frontier has been accepted.
-    pub fn has_accepted(&self) -> bool {
+    fn has_accepted(&self) -> bool {
         self.frontier
             .iter()
             .any(|&id| self.arena[id].status == ConfigStatus::Accepted)
     }
 
-    /// Looks up any generated configuration by ID.
-    pub fn config(&self, id: ConfigId) -> Option<&Configuration> {
+    fn config(&self, id: ConfigId) -> Option<&Configuration> {
         self.arena.get(id)
     }
 
-    /// Total number of configurations generated so far (including `C_0`).
-    pub fn configurations_generated(&self) -> usize {
+    fn configurations_generated(&self) -> usize {
         self.arena.len()
     }
 
-    /// Reconstructs the full computation trace `[C_0, ..., C_id]`.
-    pub fn trace(&self, id: ConfigId) -> Option<Vec<&Configuration>> {
+    fn trace(&self, id: ConfigId) -> Option<Vec<&Configuration>> {
         if id >= self.arena.len() {
             return None;
         }
@@ -501,6 +476,203 @@ impl<'a> StepSimulator<'a> {
         }
         chain.reverse();
         Some(chain)
+    }
+}
+
+/// Interactive step-by-step Turing Machine simulator supporting branching,
+/// freezing/thawing, removal, reset, and full ancestor trace reconstruction.
+#[derive(Debug, Clone)]
+pub struct StepSimulator<'a> {
+    machine: &'a TuringMachine,
+    core: StepCore,
+}
+
+impl<'a> StepSimulator<'a> {
+    /// Creates a new step-by-step simulator after validating the machine and inputs.
+    pub fn new<S: AsRef<str>>(
+        machine: &'a TuringMachine,
+        inputs: &[S],
+        config: SimulationConfig,
+    ) -> Result<Self, ValidationError> {
+        let core = StepCore::new(machine, inputs, config)?;
+        Ok(Self { machine, core })
+    }
+
+    /// Resets the simulator back to the initial configuration `C_0`.
+    pub fn reset(&mut self) {
+        self.core.reset(self.machine);
+    }
+
+    /// Advances all `Active` configurations in the frontier by 1 step.
+    ///
+    /// `Frozen`, `Accepted`, and `Rejected` configurations remain untouched.
+    /// Returns the number of active configurations processed in this step.
+    ///
+    /// # Panics
+    /// Panics if a runtime validation error (such as reusing a bound variable as a literal
+    /// candidate in `}`) occurs. Use [`Self::try_step`] to handle such errors explicitly.
+    pub fn step(&mut self) -> usize {
+        self.try_step()
+            .expect("step failed due to runtime validation error")
+    }
+
+    /// Fallible version of [`Self::step`] returning any runtime [`ValidationError`].
+    pub fn try_step(&mut self) -> Result<usize, ValidationError> {
+        self.core.try_step(self.machine)
+    }
+
+    /// Executes steps continuously until all active configurations return to root level
+    /// (or halt/accept, or reach `config.max_steps`).
+    ///
+    /// Returns the number of steps executed.
+    pub fn step_by_block(&mut self) -> Result<usize, ValidationError> {
+        self.core.step_by_block(self.machine)
+    }
+
+    /// Freezes an `Active` configuration so subsequent `step()` calls ignore it.
+    pub fn freeze(&mut self, id: ConfigId) -> bool {
+        self.core.freeze(id)
+    }
+
+    /// Thaws a `Frozen` configuration back to `Active`.
+    pub fn thaw(&mut self, id: ConfigId) -> bool {
+        self.core.thaw(id)
+    }
+
+    /// Removes a configuration from the current frontier.
+    pub fn remove(&mut self, id: ConfigId) -> bool {
+        self.core.remove(id)
+    }
+
+    /// Returns all configurations currently on the frontier.
+    pub fn frontier(&self) -> Vec<&Configuration> {
+        self.core.frontier()
+    }
+
+    /// Returns the number of `Active` configurations on the frontier.
+    pub fn active_count(&self) -> usize {
+        self.core.active_count()
+    }
+
+    /// Returns all `Accepted` configurations currently on the frontier.
+    pub fn accepted_configurations(&self) -> Vec<&Configuration> {
+        self.core.accepted_configurations()
+    }
+
+    /// Returns `true` if any configuration on the frontier has been accepted.
+    pub fn has_accepted(&self) -> bool {
+        self.core.has_accepted()
+    }
+
+    /// Looks up any generated configuration by ID.
+    pub fn config(&self, id: ConfigId) -> Option<&Configuration> {
+        self.core.config(id)
+    }
+
+    /// Total number of configurations generated so far (including `C_0`).
+    pub fn configurations_generated(&self) -> usize {
+        self.core.configurations_generated()
+    }
+
+    /// Reconstructs the full computation trace `[C_0, ..., C_id]`.
+    pub fn trace(&self, id: ConfigId) -> Option<Vec<&Configuration>> {
+        self.core.trace(id)
+    }
+}
+
+/// `'static` interactive step-by-step simulator owning an immutable snapshot of a
+/// [`TuringMachine`] via [`Arc`]. Ideal for UI frameworks (such as GPUI) where state
+/// entities must be `'static`.
+#[derive(Debug, Clone)]
+pub struct OwnedStepSimulator {
+    machine: Arc<TuringMachine>,
+    core: StepCore,
+}
+
+impl OwnedStepSimulator {
+    /// Creates a new owned step-by-step simulator after validating the machine and inputs.
+    pub fn new<S: AsRef<str>>(
+        machine: Arc<TuringMachine>,
+        inputs: &[S],
+        config: SimulationConfig,
+    ) -> Result<Self, ValidationError> {
+        let core = StepCore::new(&machine, inputs, config)?;
+        Ok(Self { machine, core })
+    }
+
+    /// Returns the immutable machine snapshot associated with this simulation session.
+    pub fn machine(&self) -> &TuringMachine {
+        &self.machine
+    }
+
+    /// Returns the simulation configuration used by this session.
+    pub const fn sim_config(&self) -> &SimulationConfig {
+        &self.core.config
+    }
+
+    /// Resets the simulator back to the initial configuration `C_0`.
+    pub fn reset(&mut self) {
+        self.core.reset(&self.machine);
+    }
+
+    /// Advances all `Active` configurations in the frontier by 1 step.
+    pub fn try_step(&mut self) -> Result<usize, ValidationError> {
+        self.core.try_step(&self.machine)
+    }
+
+    /// Executes steps continuously until all active configurations return to root level.
+    pub fn step_by_block(&mut self) -> Result<usize, ValidationError> {
+        self.core.step_by_block(&self.machine)
+    }
+
+    /// Freezes an `Active` configuration so subsequent steps ignore it.
+    pub fn freeze(&mut self, id: ConfigId) -> bool {
+        self.core.freeze(id)
+    }
+
+    /// Thaws a `Frozen` configuration back to `Active`.
+    pub fn thaw(&mut self, id: ConfigId) -> bool {
+        self.core.thaw(id)
+    }
+
+    /// Removes a configuration from the current frontier.
+    pub fn remove(&mut self, id: ConfigId) -> bool {
+        self.core.remove(id)
+    }
+
+    /// Returns all configurations currently on the frontier.
+    pub fn frontier(&self) -> Vec<&Configuration> {
+        self.core.frontier()
+    }
+
+    /// Returns the number of `Active` configurations on the frontier.
+    pub fn active_count(&self) -> usize {
+        self.core.active_count()
+    }
+
+    /// Returns all `Accepted` configurations currently on the frontier.
+    pub fn accepted_configurations(&self) -> Vec<&Configuration> {
+        self.core.accepted_configurations()
+    }
+
+    /// Returns `true` if any configuration on the frontier has been accepted.
+    pub fn has_accepted(&self) -> bool {
+        self.core.has_accepted()
+    }
+
+    /// Looks up any generated configuration by ID.
+    pub fn config(&self, id: ConfigId) -> Option<&Configuration> {
+        self.core.config(id)
+    }
+
+    /// Total number of configurations generated so far (including `C_0`).
+    pub fn configurations_generated(&self) -> usize {
+        self.core.configurations_generated()
+    }
+
+    /// Reconstructs the full computation trace `[C_0, ..., C_id]`.
+    pub fn trace(&self, id: ConfigId) -> Option<Vec<&Configuration>> {
+        self.core.trace(id)
     }
 }
 
@@ -528,6 +700,7 @@ pub fn run_fast<S: AsRef<str>>(
         tapes: initial_tapes,
         vars: BTreeMap::new(),
         parent: None,
+        last_transition: None,
         step_index: 0,
         status: ConfigStatus::Active,
     });
@@ -617,6 +790,7 @@ pub fn run_fast<S: AsRef<str>>(
                 tapes: succ.tapes,
                 vars: succ.vars,
                 parent: Some(id),
+                last_transition: succ.last_transition,
                 step_index: step_index + 1,
                 status: ConfigStatus::Active,
             });
@@ -1115,5 +1289,47 @@ mod tests {
         // Descend straight to depth 2 (`[r0, o0]`), run 2 steps, ascend 2 levels and fire r0 -> r1.
         assert_eq!(fast.trace[1].stack, vec![r0, o0]);
         assert_eq!(fast.trace.last().unwrap().stack, Vec::<StateId>::new());
+    }
+
+    #[test]
+    fn owned_step_simulator_tracks_last_transition_and_matches_step_simulator() {
+        let mut tm = TuringMachine::new(1).unwrap();
+        let q0 = tm.create_state();
+        let q1 = tm.create_state();
+        tm.set_initial_state(q0).unwrap();
+        tm.add_final_state(q1).unwrap();
+        tm.add_transition(Transition::new(
+            q0,
+            q0,
+            vec![TapeOperation::new(
+                ReadPattern::Exact('a'),
+                WriteAction::Literal('A'),
+                Direction::Right,
+            )],
+        ))
+        .unwrap();
+        tm.add_transition(Transition::new(
+            q0,
+            q1,
+            vec![TapeOperation::new(
+                ReadPattern::Exact(BLANK),
+                WriteAction::Keep,
+                Direction::Stay,
+            )],
+        ))
+        .unwrap();
+
+        let mut sim =
+            OwnedStepSimulator::new(Arc::new(tm), &["a"], SimulationConfig::default()).unwrap();
+        assert_eq!(sim.frontier()[0].last_transition, None);
+
+        assert_eq!(sim.try_step().unwrap(), 1);
+        assert_eq!(sim.frontier()[0].last_transition, Some(0));
+        assert_eq!(sim.frontier()[0].state, q0);
+
+        assert_eq!(sim.try_step().unwrap(), 1);
+        assert_eq!(sim.frontier()[0].last_transition, Some(1));
+        assert!(sim.has_accepted());
+        assert_eq!(sim.trace(sim.frontier()[0].id).unwrap().len(), 3);
     }
 }
