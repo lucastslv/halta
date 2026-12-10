@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use reflap::jff::parse_file;
 use reflap::turing::{
     Configuration, DEFAULT_MAX_CONFIGURATIONS, DEFAULT_MAX_STEPS, RunOutcome, SimulationConfig,
-    TuringMachine, run_batch, run_fast, validate_machine,
+    StateId, TuringMachine, analyze_machine, run_batch, run_fast, validate_machine,
 };
 
 #[derive(Debug, Parser)]
@@ -77,6 +77,24 @@ enum Command {
         #[arg(long)]
         disallow_stay: bool,
     },
+
+    /// Run static analysis (non-determinism, unreachable states, useless states) and validation.
+    Analyze {
+        /// Path to the `.jff` machine definition.
+        file: PathBuf,
+
+        /// Flag overlaps between specific transitions and `!` fallback transitions as non-deterministic.
+        #[arg(long)]
+        strict_nondeterminism: bool,
+
+        /// Allow transitions leaving final states during validation.
+        #[arg(long)]
+        allow_transitions_from_final_state: bool,
+
+        /// Disallow `S` (Stay) head movements during validation.
+        #[arg(long)]
+        disallow_stay: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -108,6 +126,10 @@ struct SimArgs {
     /// Deduplicate visited configurations during BFS.
     #[arg(long)]
     deduplicate: bool,
+
+    /// Disable `else` priority for `!` negation patterns (fire all matching transitions equally).
+    #[arg(long)]
+    no_negation_priority: bool,
 }
 
 impl From<&SimArgs> for SimulationConfig {
@@ -120,7 +142,7 @@ impl From<&SimArgs> for SimulationConfig {
             max_steps: args.max_steps,
             max_configurations: args.max_configs,
             deduplicate_visited: args.deduplicate,
-            ..Self::default()
+            negation_else_priority: !args.no_negation_priority,
         }
     }
 }
@@ -249,6 +271,63 @@ fn execute(cli: Cli) -> Result<(), String> {
 
             Ok(())
         }
+
+        Command::Analyze {
+            file,
+            strict_nondeterminism,
+            allow_transitions_from_final_state,
+            disallow_stay,
+        } => {
+            let machine = parse_file(&file).map_err(|e| e.to_string())?;
+            let config = SimulationConfig {
+                allow_transitions_from_final_state,
+                allow_stay: !disallow_stay,
+                ..SimulationConfig::default()
+            };
+            let validation = validate_machine(&machine, &config, None);
+            let report = analyze_machine(&machine, !strict_nondeterminism);
+
+            println!("Machine: {}", file.display());
+            println!(
+                "Structure: {} tape(s), {} state(s), {} transition(s)",
+                machine.tape_count(),
+                machine.state_count(),
+                machine.transitions().len()
+            );
+            match validation {
+                Ok(()) => println!("Validation: OK"),
+                Err(err) => println!("Validation: FAILED ({err})"),
+            }
+            if report.is_deterministic() {
+                println!("Determinism: Deterministic");
+            } else {
+                println!(
+                    "Determinism: Non-deterministic (states: [{}])",
+                    format_state_list(&machine, &report.nondeterministic_states)
+                );
+            }
+            println!(
+                "Unreachable states: {}",
+                if report.unreachable_states.is_empty() {
+                    "None".to_string()
+                } else {
+                    format!(
+                        "[{}]",
+                        format_state_list(&machine, &report.unreachable_states)
+                    )
+                }
+            );
+            println!(
+                "Useless states: {}",
+                if report.useless_states.is_empty() {
+                    "None".to_string()
+                } else {
+                    format!("[{}]", format_state_list(&machine, &report.useless_states))
+                }
+            );
+
+            Ok(())
+        }
     }
 }
 
@@ -306,18 +385,43 @@ fn outcome_label(outcome: RunOutcome) -> &'static str {
     }
 }
 
+fn format_state_list(machine: &TuringMachine, ids: &[StateId]) -> String {
+    ids.iter()
+        .map(|&id| {
+            machine
+                .state_name(id)
+                .map_or_else(|| format!("q{id}"), ToString::to_string)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_vars(cfg: &Configuration) -> String {
+    if cfg.vars.is_empty() {
+        return String::new();
+    }
+    let bindings: Vec<String> = cfg
+        .vars
+        .iter()
+        .map(|(k, v)| format!("{k}='{v}'"))
+        .collect();
+    format!(" | vars={{{}}}", bindings.join(", "))
+}
+
 fn print_trace(machine: &TuringMachine, trace: &[Configuration]) {
     for cfg in trace {
         let state_name = machine.state_name(cfg.state).unwrap_or("?");
+        let vars_suffix = format_vars(cfg);
         if cfg.tapes.len() == 1 {
             println!(
-                "  step {:>3} | {:<6} | {}",
+                "  step {:>3} | {:<6} | {}{}",
                 cfg.step_index,
                 state_name,
-                cfg.tapes[0].format_window(1)
+                cfg.tapes[0].format_window(1),
+                vars_suffix
             );
         } else {
-            println!("  step {:>3} | {}", cfg.step_index, state_name);
+            println!("  step {:>3} | {}{}", cfg.step_index, state_name, vars_suffix);
             for (i, tape) in cfg.tapes.iter().enumerate() {
                 println!("    tape {}: {}", i + 1, tape.format_window(1));
             }
