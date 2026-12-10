@@ -328,3 +328,49 @@ fn static_analysis_across_all_fixtures() {
     assert!(report.unreachable_states.is_empty());
     assert!(report.useless_states.is_empty());
 }
+
+#[test]
+fn fixture_1tape_building_blocks_execution_and_step_by_block() {
+    let machine = parse_file("tests/fixtures/tm_1tape_bb.jff").unwrap();
+    let cfg = SimulationConfig::default();
+
+    let accepted = run_fast(&machine, &["00#10"], &cfg).unwrap();
+    assert_eq!(accepted.outcome, RunOutcome::Accepted);
+    assert_eq!(accepted.outputs, Some(vec!["10".to_string()]));
+    assert!(accepted.trace.first().unwrap().is_at_root());
+    assert!(accepted.trace.last().unwrap().is_at_root());
+    assert!(
+        accepted.trace.iter().any(|c| !c.is_at_root()),
+        "trace must descend into sub-machines"
+    );
+
+    assert_eq!(
+        run_fast(&machine, &["#1"], &cfg).unwrap().outcome,
+        RunOutcome::Accepted
+    );
+    assert_eq!(
+        run_fast(&machine, &["00#0"], &cfg).unwrap().outcome,
+        RunOutcome::Rejected
+    );
+    assert_eq!(
+        run_fast(&machine, &["001"], &cfg).unwrap().outcome,
+        RunOutcome::Rejected
+    );
+
+    // Step-by-block advances across FlipZeros -> SkipHash in call 1, then SkipHash -> Done in call 2.
+    let mut sim = StepSimulator::new(&machine, &["00#10"], cfg).unwrap();
+    let block1_steps = sim.step_by_block().unwrap();
+    assert!(block1_steps >= 2);
+    assert_eq!(sim.frontier().len(), 1);
+    assert!(sim.frontier()[0].is_at_root());
+    assert_eq!(sim.frontier()[0].state, 1); // SkipHash
+    assert!(!sim.has_accepted());
+
+    let block2_steps = sim.step_by_block().unwrap();
+    assert!(block2_steps >= 2);
+    assert!(sim.has_accepted());
+    let done = sim.accepted_configurations()[0];
+    assert!(done.is_at_root());
+    assert_eq!(done.state, 2); // Done
+    assert_eq!(done.outputs(), vec!["10"]);
+}

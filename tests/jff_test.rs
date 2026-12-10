@@ -11,6 +11,7 @@ const ALL_FIXTURES: &[&str] = &[
     "tests/fixtures/tm_3tape_add.jff",
     "tests/fixtures/tm_1tape_ndtm.jff",
     "tests/fixtures/tm_1tape_patterns.jff",
+    "tests/fixtures/tm_1tape_bb.jff",
     "tests/fixtures/tm_legacy_flat.jff",
 ];
 
@@ -202,4 +203,58 @@ fn rejects_unsupported_structure_type_and_missing_type() {
 
     let missing_xml = r#"<structure><automaton/></structure>"#;
     assert!(matches!(parse_str(missing_xml), Err(JffError::MissingTypeTag)));
+}
+
+#[test]
+fn turingbb_serializes_block_transitions_without_write_or_move_and_sanitizes_tags() {
+    let tm = parse_file("tests/fixtures/tm_1tape_bb.jff").unwrap();
+    assert!(tm.has_building_blocks());
+    let xml = to_xml_string(&tm).unwrap();
+
+    assert!(xml.contains("<type>turingbb</type>"));
+    assert!(xml.contains(r#"<transition block="true">"#));
+    assert!(xml.contains("<Machine2/>"));
+
+    // Verify block transition section does not emit <write> or <move>.
+    let block_trans_start = xml.find(r#"<transition block="true">"#).unwrap();
+    let block_trans_end = xml[block_trans_start..].find("</transition>").unwrap();
+    let block_trans_slice = &xml[block_trans_start..block_trans_start + block_trans_end];
+    assert!(!block_trans_slice.contains("<write"));
+    assert!(!block_trans_slice.contains("<move"));
+
+    // Sanitization of invalid XML tag characters (' & " < > whitespace).
+    let mut dirty = tm.clone();
+    dirty.state_mut(0).unwrap().tag = Some("My 'Block' & <1>".to_string());
+    let dirty_xml = to_xml_string(&dirty).unwrap();
+    assert!(dirty_xml.contains("<tag>MyBlock1</tag>"));
+    assert!(dirty_xml.contains("<MyBlock1>"));
+    let reparsed = parse_str(&dirty_xml).unwrap();
+    assert_eq!(reparsed.state(0).unwrap().tag.as_deref(), Some("MyBlock1"));
+}
+
+#[test]
+fn turingbb_rejects_cyclic_block_reference_and_infers_type_from_block() {
+    let cyclic_xml = r#"<structure>
+        <type>turingbb</type>
+        <automaton>
+            <block id="0" name="A"><tag>Loop</tag><initial/></block>
+            <Loop>
+                <block id="0" name="B"><tag>Loop</tag><initial/></block>
+            </Loop>
+        </automaton>
+    </structure>"#;
+    assert!(matches!(
+        parse_str(cyclic_xml),
+        Err(JffError::CyclicBlockReference(ref t)) if t == "Loop"
+    ));
+
+    // Omitted <type> is inferred when <block> elements are present.
+    let inferred_xml = r#"<structure>
+        <automaton>
+            <block id="0" name="Start"><tag>M0</tag><initial/><final/></block>
+            <M0/>
+        </automaton>
+    </structure>"#;
+    let inferred = parse_str(inferred_xml).unwrap();
+    assert_eq!(inferred.state_count(), 1);
 }

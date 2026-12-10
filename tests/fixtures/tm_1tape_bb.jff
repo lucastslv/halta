@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<structure>
+    <type>turingbb</type>
+    <automaton>
+        <block id="0" name="FlipZeros">
+            <tag>Machine0</tag>
+            <x>100.0</x>
+            <y>120.0</y>
+            <initial/>
+        </block>
+        <block id="1" name="SkipHash">
+            <tag>Machine1</tag>
+            <x>280.0</x>
+            <y>120.0</y>
+        </block>
+        <block id="2" name="Done">
+            <tag>Machine2</tag>
+            <x>460.0</x>
+            <y>120.0</y>
+            <final/>
+        </block>
+        <transition block="true">
+            <from>0</from>
+            <to>1</to>
+            <read>#</read>
+        </transition>
+        <transition block="true">
+            <from>1</from>
+            <to>2</to>
+            <read>1</read>
+        </transition>
+        <Machine0>
+            <state id="0" name="q0">
+                <x>100.0</x>
+                <y>100.0</y>
+                <initial/>
+            </state>
+            <transition>
+                <from>0</from>
+                <to>0</to>
+                <read>0</read>
+                <write>1</write>
+                <move>R</move>
+            </transition>
+        </Machine0>
+        <Machine1>
+            <state id="0" name="q0">
+                <x>100.0</x>
+                <y>100.0</y>
+                <initial/>
+            </state>
+            <state id="1" name="q1">
+                <x>240.0</x>
+                <y>100.0</y>
+            </state>
+            <transition>
+                <from>0</from>
+                <to>1</to>
+                <read>#</read>
+                <write>#</write>
+                <move>R</move>
+            </transition>
+        </Machine1>
+        <Machine2/>
+    </automaton>
+</structure>
