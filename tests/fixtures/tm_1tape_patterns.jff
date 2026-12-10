@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<structure>
+    <type>turing</type>
+    <automaton>
+        <state id="0" name="q0">
+            <x>100.0</x>
+            <y>120.0</y>
+            <initial/>
+        </state>
+        <state id="1" name="q1">
+            <x>260.0</x>
+            <y>120.0</y>
+        </state>
+        <state id="2" name="q2">
+            <x>420.0</x>
+            <y>120.0</y>
+        </state>
+        <state id="3" name="q3">
+            <x>580.0</x>
+            <y>120.0</y>
+            <final/>
+        </state>
+        <transition>
+            <from>0</from>
+            <to>1</to>
+            <read>a,b}x</read>
+            <write>~</write>
+            <move>R</move>
+        </transition>
+        <transition>
+            <from>1</from>
+            <to>1</to>
+            <read>!</read>
+            <write>~</write>
+            <move>R</move>
+        </transition>
+        <transition>
+            <from>1</from>
+            <to>2</to>
+            <read/>
+            <write>x</write>
+            <move>L</move>
+        </transition>
+        <transition>
+            <from>2</from>
+            <to>2</to>
+            <read>!</read>
+            <write>~</write>
+            <move>L</move>
+        </transition>
+        <transition>
+            <from>2</from>
+            <to>3</to>
+            <read/>
+            <write>~</write>
+            <move>R</move>
+        </transition>
+    </automaton>
+</structure>
