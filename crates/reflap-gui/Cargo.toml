@@ -1,0 +1,8 @@
+[package]
+name = "reflap-gui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+reflap = { path = "../.." }
+gpui-kit = "0.13.0"
