@@ -10,7 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use reflap::turing::RunOutcome;
+use halta::turing::RunOutcome;
 
 use crate::state::batch::BatchRunnerState;
 use crate::state::document::DocumentStore;

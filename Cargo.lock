@@ -3134,6 +3134,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "halta"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "quick-xml 0.37.5",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "halta-gui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "halta",
+]
+
+[[package]]
 name = "harfrust"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5737,23 +5754,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "reflap"
-version = "0.1.0"
-dependencies = [
- "clap",
- "quick-xml 0.37.5",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "reflap-gui"
-version = "0.1.0"
-dependencies = [
- "gpui-kit",
- "reflap",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use reflap::turing::{ConfigId, ConfigStatus, RunOutcome};
+use halta::turing::{ConfigId, ConfigStatus, RunOutcome};
 
 use crate::state::document::DocumentStore;
 use crate::state::simulation::SimulationController;

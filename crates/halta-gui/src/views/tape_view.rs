@@ -2,7 +2,7 @@
 //! horizontal tape panning, transducer output readout, and bound variable badges.
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use reflap::turing::{BLANK, Configuration};
+use halta::turing::{BLANK, Configuration};
 
 use crate::state::simulation::SimulationController;
 use crate::theme;

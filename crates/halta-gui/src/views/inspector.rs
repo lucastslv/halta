@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use reflap::turing::{BLANK, Direction, ReadPattern, StateId, TapeOperation, WriteAction};
+use halta::turing::{BLANK, Direction, ReadPattern, StateId, TapeOperation, WriteAction};
 
 use crate::canvas::view::{CanvasEvent, GraphCanvas, Selection};
 use crate::state::document::{DocumentEvent, DocumentStore};

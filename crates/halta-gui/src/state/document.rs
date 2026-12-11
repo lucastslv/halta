@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{Context, EventEmitter};
-use reflap::jff::{JffError, parse_file, write_file};
-use reflap::turing::{
+use halta::jff::{JffError, parse_file, write_file};
+use halta::turing::{
     AnalysisReport, SimulationConfig, TuringMachine, ValidationError, analyze_machine,
     validate_machine,
 };

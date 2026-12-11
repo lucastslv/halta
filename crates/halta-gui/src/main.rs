@@ -1,4 +1,4 @@
-//! Reflap GUI — Desktop Turing Machine Editor & Simulator powered by GPUI.
+//! Halta GUI — Desktop Turing Machine Editor & Simulator powered by GPUI.
 
 mod canvas;
 mod state;
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use gpui_kit::*;
 
 use crate::state::document::DocumentModel;
-use crate::views::app::{ReflapApp, bind_keys};
+use crate::views::app::{HaltaApp, bind_keys};
 
 fn load_initial_document() -> DocumentModel {
     if let Some(arg) = std::env::args().nth(1) {
@@ -42,7 +42,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Reflap — Simulador de Máquinas de Turing".into()),
+                    title: Some("Halta — Simulador de Máquinas de Turing".into()),
                     ..Default::default()
                 }),
                 window_min_size: Some(size(px(860.0), px(580.0))),
@@ -51,7 +51,7 @@ fn main() {
 
             let doc = initial_doc.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| ReflapApp::new(doc, window, cx))
+                cx.new(|cx| HaltaApp::new(doc, window, cx))
             })
             .detach();
             cx.activate(true);

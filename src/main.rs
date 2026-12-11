@@ -7,15 +7,15 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
-use reflap::jff::parse_file;
-use reflap::turing::{
+use halta::jff::parse_file;
+use halta::turing::{
     Configuration, DEFAULT_MAX_CONFIGURATIONS, DEFAULT_MAX_STEPS, RunOutcome, SimulationConfig,
     StateId, TuringMachine, analyze_machine, run_batch, run_fast, validate_machine,
 };
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "reflap",
+    name = "halta",
     version,
     about = "Educational single-tape and multi-tape Turing Machine simulator (.jff compatible)"
 )]

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui_kit::{component::input::InputState, *};
-use reflap::turing::{BatchEntry, run_batch};
+use halta::turing::{BatchEntry, run_batch};
 
 use crate::state::document::{DocumentEvent, DocumentStore};
 
@@ -122,7 +122,7 @@ impl BatchRunnerState {
             .unwrap_or_default()
     }
 
-    /// Executes all rows on a background thread using `reflap::turing::run_batch`.
+    /// Executes all rows on a background thread using `halta::turing::run_batch`.
     pub fn run_all(&mut self, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;

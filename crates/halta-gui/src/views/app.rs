@@ -1,4 +1,4 @@
-//! Main Reflap desktop shell (`ReflapApp`): toolbar, resizable workspace layout,
+//! Main Halta desktop shell (`HaltaApp`): toolbar, resizable workspace layout,
 //! native `.jff` Open/Save dialogs, New Machine modal, keyboard shortcuts, and status bar.
 
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use crate::views::inspector::{InspectorPanel, InspectorTab};
 use crate::views::simulator_dock::SimulatorDock;
 
 gpui_kit::actions!(
-    reflap,
+    halta,
     [
         NewMachine,
         OpenFile,
@@ -62,13 +62,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f10", SimStep, None),
         // Single-key tool shortcuts only fire when the canvas/workspace focus handle is active
         // (never while typing inside an Input field).
-        KeyBinding::new("v", ToolSelect, Some("ReflapCanvas")),
-        KeyBinding::new("s", ToolState, Some("ReflapCanvas")),
-        KeyBinding::new("t", ToolTransition, Some("ReflapCanvas")),
-        KeyBinding::new("n", ToolNote, Some("ReflapCanvas")),
-        KeyBinding::new("d", ToolDelete, Some("ReflapCanvas")),
-        KeyBinding::new("delete", DeleteSelected, Some("ReflapCanvas")),
-        KeyBinding::new("backspace", DeleteSelected, Some("ReflapCanvas")),
+        KeyBinding::new("v", ToolSelect, Some("HaltaCanvas")),
+        KeyBinding::new("s", ToolState, Some("HaltaCanvas")),
+        KeyBinding::new("t", ToolTransition, Some("HaltaCanvas")),
+        KeyBinding::new("n", ToolNote, Some("HaltaCanvas")),
+        KeyBinding::new("d", ToolDelete, Some("HaltaCanvas")),
+        KeyBinding::new("delete", DeleteSelected, Some("HaltaCanvas")),
+        KeyBinding::new("backspace", DeleteSelected, Some("HaltaCanvas")),
     ]);
 }
 
@@ -79,7 +79,7 @@ pub enum AppMode {
     MultipleRun,
 }
 
-pub struct ReflapApp {
+pub struct HaltaApp {
     doc: Entity<DocumentStore>,
     sim: Entity<SimulationController>,
     canvas: Entity<GraphCanvas>,
@@ -95,7 +95,7 @@ pub struct ReflapApp {
     _subs: Vec<Subscription>,
 }
 
-impl ReflapApp {
+impl HaltaApp {
     pub fn new(initial_doc: DocumentModel, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let doc = cx.new(|_| DocumentStore::new(initial_doc));
         let sim = cx.new(|cx| SimulationController::new(doc.clone(), window, cx));
@@ -724,10 +724,10 @@ impl ReflapApp {
     }
 }
 
-impl Render for ReflapApp {
+impl Render for HaltaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let top_area: AnyElement = if self.show_inspector {
-            h_resizable("reflap-top-h")
+            h_resizable("halta-top-h")
                 .child(resizable_panel().child(self.canvas.clone()))
                 .child(
                     resizable_panel()
@@ -742,7 +742,7 @@ impl Render for ReflapApp {
 
         let center_workspace: AnyElement = match self.mode {
             AppMode::Editor => top_area,
-            AppMode::Simulator => v_resizable("reflap-sim-v")
+            AppMode::Simulator => v_resizable("halta-sim-v")
                 .child(resizable_panel().child(top_area))
                 .child(
                     resizable_panel()
@@ -751,7 +751,7 @@ impl Render for ReflapApp {
                         .child(self.sim_dock.clone()),
                 )
                 .into_any_element(),
-            AppMode::MultipleRun => v_resizable("reflap-batch-v")
+            AppMode::MultipleRun => v_resizable("halta-batch-v")
                 .child(resizable_panel().child(top_area))
                 .child(
                     resizable_panel()
@@ -772,7 +772,7 @@ impl Render for ReflapApp {
             .bg(theme::canvas_bg())
             .text_color(theme::text_primary())
             .track_focus(&self.focus_handle)
-            .key_context("ReflapCanvas")
+            .key_context("HaltaCanvas")
             .on_action(cx.listener(|this, _: &NewMachine, _, cx| {
                 this.show_new_modal = true;
                 cx.notify();

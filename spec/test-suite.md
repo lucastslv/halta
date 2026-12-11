@@ -1,6 +1,6 @@
 # Especificação da Suíte de Testes (Black-Box)
 
-Este documento define os casos de teste obrigatórios para validar a implementação do `reflap` contra a especificação em [turing-machine.md](turing-machine.md) e [jff-format.md](jff-format.md).
+Este documento define os casos de teste obrigatórios para validar a implementação do `halta` contra a especificação em [turing-machine.md](turing-machine.md) e [jff-format.md](jff-format.md).
 
 As fixtures `.jff` referenciadas abaixo estão em [tests/fixtures/](../tests/fixtures/).
 

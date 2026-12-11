@@ -1,6 +1,6 @@
-# Reflap — Especificação Funcional (Clean-Room)
+# Halta — Especificação Funcional (Clean-Room)
 
-Este diretório contém a **especificação comportamental completa** do `reflap`, um simulador e ferramental de Máquinas de Turing (1 fita e multi-fita) em **Rust** compatível com o formato de arquivo `.jff`.
+Este diretório contém a **especificação comportamental completa** do `halta`, um simulador e ferramental de Máquinas de Turing (1 fita e multi-fita) em **Rust** compatível com o formato de arquivo `.jff`.
 
 > **Protocolo Clean-Room:** Esta especificação descreve exclusivamente requisitos funcionais, semântica matemática, formato de dados `.jff`, invariantes e casos de teste *black-box*. A implementação em Rust deve ser projetada e escrita de forma independente a partir destes documentos.
 

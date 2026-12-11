@@ -1,12 +1,12 @@
 //! Pure geometric primitives, Bézier edge routing, viewport transforms, and hit-testing
-//! for the Reflap automaton graph canvas.
+//! for the Halta automaton graph canvas.
 //!
 //! Kept independent of GPUI window types so all layout and hit-testing math can be
 //! exhaustively unit-tested headlessly.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reflap::turing::{StateId, TuringMachine};
+use halta::turing::{StateId, TuringMachine};
 
 /// Default visual radius of a state circle in world coordinates.
 pub const STATE_RADIUS: f32 = 24.0;
@@ -596,7 +596,7 @@ pub fn auto_layout_missing_positions(machine: &mut TuringMachine) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reflap::turing::{Direction, Note, ReadPattern, TapeOperation, Transition, WriteAction};
+    use halta::turing::{Direction, Note, ReadPattern, TapeOperation, Transition, WriteAction};
 
     fn sample_op(c: char) -> TapeOperation {
         TapeOperation::new(

@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use reflap::jff::{JffError, parse_file, parse_str, to_xml_string};
-use reflap::turing::{BLANK, Direction, PatternError, ReadPattern, WriteAction};
+use halta::jff::{JffError, parse_file, parse_str, to_xml_string};
+use halta::turing::{BLANK, Direction, PatternError, ReadPattern, WriteAction};
 
 const ALL_FIXTURES: &[&str] = &[
     "tests/fixtures/tm_1tape_anbn.jff",

@@ -1,7 +1,7 @@
 //! Black-box simulation tests against `.jff` fixtures from `tests/fixtures/`.
 
-use reflap::jff::{parse_file, parse_str, to_xml_string};
-use reflap::turing::{
+use halta::jff::{parse_file, parse_str, to_xml_string};
+use halta::turing::{
     ConfigStatus, Direction, ReadPattern, RunOutcome, SimulationConfig, StepSimulator,
     TapeOperation, Transition, TuringMachine, WriteAction, analyze_machine,
     find_nondeterministic_states, run_batch, run_fast,
@@ -33,7 +33,7 @@ fn drive_step_simulator(
 
 /// Verifies that every consecutive pair of configurations in a trace
 /// corresponds to an actual transition in `machine`.
-fn assert_valid_trace(machine: &TuringMachine, trace: &[reflap::turing::Configuration]) {
+fn assert_valid_trace(machine: &TuringMachine, trace: &[halta::turing::Configuration]) {
     assert!(!trace.is_empty(), "accepted trace must not be empty");
     assert_eq!(trace[0].state, machine.initial_state().unwrap());
     assert_eq!(trace[0].step_index, 0);

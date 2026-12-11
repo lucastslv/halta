@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{component::input::InputState, *};
-use reflap::turing::{
+use halta::turing::{
     ConfigId, ConfigStatus, Configuration, OwnedStepSimulator, RunResult, StateId, run_fast,
 };
 

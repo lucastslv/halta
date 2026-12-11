@@ -1,8 +1,8 @@
 [package]
-name = "reflap-gui"
+name = "halta-gui"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-reflap = { path = "../.." }
+halta = { path = "../.." }
 gpui-kit = "0.13.0"

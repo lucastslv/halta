@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use reflap::turing::{
+use halta::turing::{
     BLANK, ConfigStatus, Direction, Note, ReadPattern, StateId, TapeOperation, Transition,
     TuringMachine, WriteAction,
 };
@@ -865,9 +865,9 @@ impl Render for GraphCanvas {
         let context_menu = self.render_context_menu(cx);
 
         div()
-            .id("reflap-graph-canvas")
+            .id("halta-graph-canvas")
             .track_focus(&self.focus_handle)
-            .key_context("ReflapCanvas")
+            .key_context("HaltaCanvas")
             .relative()
             .size_full()
             .overflow_hidden()
