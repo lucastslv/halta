@@ -15,6 +15,7 @@ use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view}
 use crate::state::document::DocumentModel;
 use crate::state::simulation::SimulationState;
 use crate::theme;
+use crate::views::inspector::{InspectorState, InspectorTab, inspector_panel_view};
 use crate::views::simulator_dock::simulator_dock_view;
 
 pub const PLAY_WAKE_KEY: WakeKey = WakeKey::new(1);
@@ -47,7 +48,11 @@ pub struct HaltaState {
     pub doc: DocumentModel,
     pub sim: SimulationState,
     pub canvas: CanvasState,
+    pub inspector: InspectorState,
     pub mode: AppMode,
+    pub show_inspector: bool,
+    pub inspector_width: f32,
+    pub dock_height: f32,
     pub show_analysis_overlays: bool,
     pub show_new_modal: bool,
     pub show_examples_menu: bool,
@@ -63,13 +68,19 @@ impl HaltaState {
         let tape_count = doc.machine.tape_count();
         let (io_tx, io_rx) = mpsc::channel();
         let mut canvas = CanvasState::default();
+        canvas.canvas_size = crate::canvas::geometry::Vec2::new(960.0, 740.0);
         canvas.fit_to_machine(&doc.machine);
         canvas.needs_initial_fit = true;
+        let inspector = InspectorState::new(&doc);
         Self {
             doc,
             sim: SimulationState::new(tape_count),
             canvas,
+            inspector,
             mode: AppMode::Editor,
+            show_inspector: true,
+            inspector_width: 310.0,
+            dock_height: 250.0,
             show_analysis_overlays: true,
             show_new_modal: false,
             show_examples_menu: false,
@@ -108,6 +119,9 @@ impl HaltaState {
         self.sim.on_document_replaced(tapes);
         self.canvas.on_document_replaced();
         self.canvas.fit_to_machine(&self.doc.machine);
+        self.inspector.sync_config_inputs(&self.doc);
+        self.inspector
+            .sync_for_selection(&self.doc, Selection::None, true);
     }
 
     pub fn on_machine_mutated(&mut self) {
@@ -115,6 +129,23 @@ impl HaltaState {
         self.sim.on_machine_changed(tapes);
         self.canvas.reconcile_selection(&self.doc.machine);
         self.canvas.invalidate_geometry_cache();
+        self.inspector
+            .sync_for_selection(&self.doc, self.canvas.selection, true);
+    }
+
+    /// Selects an entity on the canvas and synchronizes the Inspector fields.
+    pub fn select_entity(&mut self, sel: Selection) {
+        self.canvas.selection = sel;
+        self.inspector.sync_for_selection(&self.doc, sel, true);
+    }
+
+    /// Selects a newly created transition and opens the Inspector tab for immediate editing.
+    pub fn select_new_transition(&mut self, idx: usize) {
+        self.canvas.selection = Selection::Transition(idx);
+        self.show_inspector = true;
+        self.inspector.tab = InspectorTab::Inspector;
+        self.inspector
+            .sync_for_selection(&self.doc, Selection::Transition(idx), true);
     }
 
     pub fn load_example(&mut self, filename: &str, xml: &str, sample_inputs: &[&str]) {
@@ -427,16 +458,31 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Root Rune view for Halta.
 pub fn view(state: &HaltaState, _cx: &mut rune::Cx<HaltaState>) -> El {
-    let mut workspace = col()
+    let mut top_row = row()
+        .key("halta-top-row")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .child(
-            el().w_full()
+            el().key("halta-canvas-slot")
                 .grow(1.0)
-                .min_h(0.0)
+                .min_w(0.0)
+                .h_full()
                 .child(graph_canvas_view(state)),
         );
+
+    if state.show_inspector {
+        top_row = top_row
+            .child(el().key("halta-insp-sep").w(1.0).h_full().fill(theme::border_color()))
+            .child(inspector_panel_view(state));
+    }
+
+    let mut workspace = col()
+        .key("halta-workspace")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(top_row);
 
     if state.mode == AppMode::Simulator {
         workspace = workspace.child(simulator_dock_view(state));
@@ -571,6 +617,14 @@ fn render_toolbar(state: &HaltaState) -> El {
             |s: &mut HaltaState, _| {
                 s.show_analysis_overlays = !s.show_analysis_overlays;
             },
+        ))
+        .child(tb_btn(
+            "tb-inspector",
+            "Inspetor",
+            state.show_inspector,
+            |s: &mut HaltaState, _| {
+                s.show_inspector = !s.show_inspector;
+            },
         ));
 
     let mode_group = row()
@@ -654,10 +708,16 @@ fn render_status_bar(state: &HaltaState) -> El {
         )
         .child(
             el().key("status-valid")
+                .role("button")
                 .px(6.0)
                 .py(2.0)
                 .radius(4.0)
                 .fill(val_bg)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut HaltaState| {
+                    s.show_inspector = true;
+                    s.inspector.tab = InspectorTab::Analysis;
+                })
                 .child(text(val_text).font(theme::FONT_BADGE).color(val_fg)),
         );
 

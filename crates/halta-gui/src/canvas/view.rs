@@ -787,7 +787,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 .doc
                 .mutate(|m| m.create_state_at(world.x as f64, world.y as f64));
             s.on_machine_mutated();
-            s.canvas.selection = Selection::State(new_id);
+            s.select_entity(Selection::State(new_id));
             s.set_notice(format!("Estado q{new_id} criado"), false);
             tx.instant();
         }
@@ -800,7 +800,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 m.notes().len() - 1
             });
             s.on_machine_mutated();
-            s.canvas.selection = Selection::Note(idx);
+            s.select_entity(Selection::Note(idx));
             s.set_notice("Nota adicionada", false);
             tx.instant();
         }
@@ -862,7 +862,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 )
             };
             if let Some(id) = hit_test_state(world, &s.doc.machine) {
-                s.canvas.selection = Selection::State(id);
+                s.select_entity(Selection::State(id));
                 let pos = s
                     .doc
                     .machine
@@ -877,11 +877,11 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 };
                 tx.instant();
             } else if let Some(idx) = label_hit {
-                s.canvas.selection = Selection::Transition(idx);
+                s.select_entity(Selection::Transition(idx));
                 s.canvas.drag = DragState::Idle;
                 tx.instant();
             } else if let Some(idx) = hit_test_note(world, &s.doc.machine) {
-                s.canvas.selection = Selection::Note(idx);
+                s.select_entity(Selection::Note(idx));
                 let pos = s
                     .doc
                     .machine
@@ -897,13 +897,15 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 };
                 tx.instant();
             } else if let Some((from, to, first_idx)) = curve_hit {
-                s.canvas.selection = Selection::Transition(first_idx);
+                s.select_entity(Selection::Transition(first_idx));
                 s.doc.begin_drag_snapshot();
                 s.canvas.drag = DragState::DraggingControlPoint { from, to };
                 tx.instant();
             } else {
                 let had_sel = s.canvas.selection != Selection::None;
-                s.canvas.selection = Selection::None;
+                if had_sel {
+                    s.select_entity(Selection::None);
+                }
                 s.canvas.drag = DragState::Panning { last_screen: local };
                 if !had_sel {
                     tx.live_only();
@@ -1027,7 +1029,7 @@ fn create_default_transition(s: &mut HaltaState, from: StateId, to: StateId) {
     });
     s.on_machine_mutated();
     if let Some(idx) = idx_opt {
-        s.canvas.selection = Selection::Transition(idx);
+        s.select_new_transition(idx);
         s.set_notice(format!("Transição q{from} → q{to} adicionada"), false);
     }
 }
@@ -1041,10 +1043,10 @@ fn open_context_menu(s: &mut HaltaState, local: Vec2) {
         None
     };
     let target = if let Some(id) = hit_test_state(world, &s.doc.machine) {
-        s.canvas.selection = Selection::State(id);
+        s.select_entity(Selection::State(id));
         ContextTarget::State(id)
     } else if let Some(idx) = label_hit {
-        s.canvas.selection = Selection::Transition(idx);
+        s.select_entity(Selection::Transition(idx));
         ContextTarget::Transition(idx)
     } else {
         ContextTarget::Empty(world)

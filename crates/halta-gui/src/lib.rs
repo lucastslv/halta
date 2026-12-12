@@ -71,6 +71,24 @@ fn scene_two_tape(s: &mut HaltaState) {
     s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
 }
 
+fn scene_inspector(s: &mut HaltaState) {
+    s.show_inspector = true;
+    s.inspector.tab = crate::views::inspector::InspectorTab::Inspector;
+    s.select_entity(crate::canvas::view::Selection::Transition(0));
+}
+
+fn scene_analysis(s: &mut HaltaState) {
+    const NDTM: &str = include_str!("../../../tests/fixtures/tm_1tape_ndtm.jff");
+    s.load_example("tm_1tape_ndtm.jff", NDTM, &["abba"]);
+    s.show_inspector = true;
+    s.inspector.tab = crate::views::inspector::InspectorTab::Analysis;
+}
+
+fn scene_config(s: &mut HaltaState) {
+    s.show_inspector = true;
+    s.inspector.tab = crate::views::inspector::InspectorTab::Config;
+}
+
 pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
     let spec = AppSpec::<HaltaState> {
         min_size: Some((860.0, 560.0)),
@@ -78,6 +96,9 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             ("simulator", scene_simulator),
             ("accepted", scene_accepted),
             ("2tape", scene_two_tape),
+            ("inspector", scene_inspector),
+            ("analysis", scene_analysis),
+            ("config", scene_config),
         ],
         setup: Some(|s, waker| s.set_waker(waker)),
         poll: Some(poll),
@@ -195,5 +216,115 @@ mod tests {
         assert!(rt.state.canvas.show_detail_labels());
         assert!(rt.find("t-lbl-0").is_some());
         assert_eq!(rt.state.canvas.live_zoom.get(), rt.state.canvas.viewport.zoom);
+    }
+
+    #[test]
+    fn inspector_edits_state_and_transition_and_validates() {
+        use crate::canvas::view::Selection;
+        use crate::views::inspector::InspectorTab;
+        use halta::turing::Direction;
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        // Select state 0 before first frame so Inspector opens State editor, then edit & Apply.
+        let mut initial = HaltaState::default_demo();
+        let s0 = initial.doc.machine.states().next().unwrap().id;
+        initial.select_entity(Selection::State(s0));
+
+        let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        // Inspector is visible by default with State editor.
+        assert!(rt.find("halta-inspector-panel").is_some());
+        assert!(rt.find("insp-st-apply").is_some());
+
+        rt.state.inspector.state_name = rune::TextEdit::new("start");
+        rt.state.inspector.state_label = rune::TextEdit::new("inicio");
+        let (ax, ay) = rt.find("insp-st-apply").unwrap();
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.state.doc.machine.state_name(s0), Some("start"));
+        assert_eq!(
+            rt.state.doc.machine.state(s0).unwrap().label.as_deref(),
+            Some("inicio")
+        );
+
+        // Click outgoing transition 0 in the State Inspector to jump into Transition editor.
+        let (ox, oy) = rt.find("insp-out-0").unwrap();
+        rt.pointer_down(ox, oy);
+        rt.pointer_up(ox, oy);
+        rt.frame(2.0 / 60.0);
+        assert!(rt.find("insp-tr-apply").is_some());
+
+        // Test invalid pattern error, then apply a valid direction change.
+        rt.state.inspector.trans_reads[0] = rune::TextEdit::new("abc");
+        let (tx_x, tx_y) = rt.find("insp-tr-apply").unwrap();
+        rt.pointer_down(tx_x, tx_y);
+        rt.pointer_up(tx_x, tx_y);
+        rt.frame(3.0 / 60.0);
+        assert!(rt.state.inspector.error_msg.is_some());
+        assert!(rt.find("insp-error").is_some());
+
+        // Fix read pattern and click Direction Left ("qd-l-0") + Apply.
+        rt.state.inspector.trans_reads[0] = rune::TextEdit::new("a");
+        let (lx, ly) = rt.find("qd-l-0").unwrap();
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        rt.frame(4.0 / 60.0);
+        assert_eq!(rt.state.inspector.trans_dirs[0], Direction::Left);
+
+        let (tx_x, tx_y) = rt.find("insp-tr-apply").unwrap();
+        rt.pointer_down(tx_x, tx_y);
+        rt.pointer_up(tx_x, tx_y);
+        rt.frame(5.0 / 60.0);
+        assert!(rt.state.inspector.error_msg.is_none());
+        assert_eq!(
+            rt.state.doc.machine.transitions()[0].operations[0].direction,
+            Direction::Left
+        );
+
+        // Switch tabs: Analysis -> Config -> Trace.
+        let (an_x, an_y) = rt.find("tab-analysis").unwrap();
+        rt.pointer_down(an_x, an_y);
+        rt.pointer_up(an_x, an_y);
+        rt.frame(6.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Analysis);
+
+        let (cf_x, cf_y) = rt.find("tab-config").unwrap();
+        rt.pointer_down(cf_x, cf_y);
+        rt.pointer_up(cf_x, cf_y);
+        rt.frame(7.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Config);
+
+        // Toggle accept_by_halting and apply max_steps limit.
+        let prev_halt = rt.state.doc.sim_config.accept_by_halting;
+        let (hx, hy) = rt.find("cfg-acc-halt").unwrap();
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(8.0 / 60.0);
+        assert_eq!(rt.state.doc.sim_config.accept_by_halting, !prev_halt);
+
+        rt.state.inspector.cfg_max_steps = rune::TextEdit::new("500");
+        let (lx, ly) = rt.find("cfg-apply-limits").unwrap();
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        rt.frame(9.0 / 60.0);
+        assert_eq!(rt.state.doc.sim_config.max_steps, 500);
+
+        // Run fast simulation and check Trace tab renders steps.
+        rt.state.sim.set_inputs(&["aabb"]);
+        rt.state
+            .sim
+            .run_fast_now(&rt.state.doc.machine, &rt.state.doc.sim_config);
+        let (tr_x, tr_y) = rt.find("tab-trace").unwrap();
+        rt.pointer_down(tr_x, tr_y);
+        rt.pointer_up(tr_x, tr_y);
+        rt.frame(10.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Trace);
+        assert!(rt.find("insp-trace-row-0").is_some());
     }
 }
