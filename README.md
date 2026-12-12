@@ -8,14 +8,14 @@ A single-tape and multi-tape Turing Machine simulator and editor written in **Ru
 - **Transition patterns**: literal symbols, blank (`□`), wildcard (`~`), negation (`!c`) with *else* priority, and branch-scoped variables (`a,b}x`).
 - **Static analysis**: detection of non-deterministic, unreachable, and useless states, plus pre-simulation validation.
 - **`.jff` support**: XML parser and serializer preserving layout metadata (`x`, `y`, `controlx`, `controly`, `label`, `note`) and legacy flat format compatibility.
-- **CLI & Desktop GUI**: command-line interface for single/batch runs and analysis, plus a GPU-accelerated desktop app built with **GPUI**.
+- **CLI & GUI**: command-line interface for single/batch runs and analysis, plus a GPU-accelerated desktop & WebAssembly-ready interface built with **Rune**.
 
 ## Project Layout
 
 - `src/turing/` — pure domain model and simulation engine (no UI dependencies)
 - `src/jff/` — `.jff` XML parser and serializer
 - `src/main.rs` — CLI (`run`, `batch`, `validate`, `analyze`)
-- `crates/halta-gui/` — GPUI desktop interface (graph editor, step-by-step simulator, NDTM frontier, Multiple Run, and visual static analysis)
+- `crates/halta-gui/` — Rune GUI (interactive vector graph editor, 4-tab Inspector, step-by-step simulator, NDTM frontier, Multiple Run, and visual static analysis)
 - `spec/` — functional and `.jff` format specifications
 
 ## Usage
@@ -37,17 +37,18 @@ cargo run -- validate tests/fixtures/tm_1tape_anbn.jff
 cargo run -- analyze tests/fixtures/tm_1tape_ndtm.jff
 ```
 
-### Desktop GUI (GPUI)
+### Desktop GUI (Rune)
 
 ```bash
-# Launch with an empty machine
+# Launch with the built-in a^n b^n demo machine
 cargo run -p halta-gui
 
 # Open an existing .jff file directly
 cargo run -p halta-gui -- tests/fixtures/tm_1tape_anbn.jff
-```
 
-> On Linux, building `halta-gui` requires development headers for Wayland/X11, `xkbcommon`, `fontconfig`, `freetype`, and `vulkan-loader`.
+# Render a headless snapshot of a preset scene (editor / inspector / simulator / batch)
+cargo run -p halta-gui -- --scene simulator --snap simulator.png
+```
 
 ### Tests
 
@@ -55,6 +56,6 @@ cargo run -p halta-gui -- tests/fixtures/tm_1tape_anbn.jff
 # Core, .jff parser, and fixture tests (fast, no GUI dependencies)
 cargo test
 
-# Full workspace test suite (including GUI geometry and state tests)
+# Full workspace test suite (including headless Rune GUI, geometry, and state tests)
 cargo test --workspace
 ```

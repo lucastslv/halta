@@ -37,7 +37,7 @@ fn load_initial_state_from_args() -> HaltaState {
         let path = PathBuf::from(arg);
         if path.exists() {
             match DocumentModel::load_file(&path) {
-                Ok(doc) => return HaltaState::from_document(doc),
+                Ok(doc) => return HaltaState::from_disk_document(doc),
                 Err(err) => {
                     eprintln!("warning: failed to load '{}': {err}", path.display());
                 }
@@ -400,5 +400,55 @@ mod tests {
         assert_eq!(rt.state.mode, AppMode::Simulator);
         assert_eq!(rt.state.sim.tape_inputs[0].text, "aabb");
         assert!(rt.state.sim.session.is_some());
+    }
+
+    #[test]
+    fn resizable_dividers_and_direct_disk_save() {
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let tmp_path = std::env::temp_dir().join("halta_direct_save_test.jff");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let mut doc = crate::state::document::DocumentModel::new_empty(1);
+        doc.file_path = Some(tmp_path.clone());
+        let mut initial = HaltaState::from_disk_document(doc);
+        initial.mode = AppMode::Simulator;
+        initial.doc.mutate(|m| {
+            m.create_state_at(320.0, 200.0);
+        });
+        assert!(initial.doc.dirty);
+
+        let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        // Drag Inspector vertical divider 60px to the left -> width increases 310 -> 370.
+        let (ix, iy) = rt.find("halta-insp-resizer").unwrap();
+        rt.pointer_down(ix, iy);
+        rt.pointer_move(ix - 60.0, iy);
+        rt.pointer_up(ix - 60.0, iy);
+        rt.frame(1.0 / 60.0);
+        assert!((rt.state.inspector_width - 370.0).abs() < 1.5);
+
+        // Drag Dock horizontal divider 50px upward -> height increases 250 -> 300.
+        let (dx, dy) = rt.find("halta-dock-resizer").unwrap();
+        rt.pointer_down(dx, dy);
+        rt.pointer_move(dx, dy - 50.0);
+        rt.pointer_up(dx, dy - 50.0);
+        rt.frame(2.0 / 60.0);
+        assert!((rt.state.dock_height - 300.0).abs() < 1.5);
+
+        // Click "Salvar" -> writes directly to tmp_path without opening Save As dialog.
+        let (sx, sy) = rt.find("tb-save").unwrap();
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(3.0 / 60.0);
+
+        assert!(!rt.state.doc.dirty);
+        assert!(tmp_path.exists());
+        let reloaded = crate::state::document::DocumentModel::load_file(&tmp_path).unwrap();
+        assert_eq!(reloaded.machine.state_count(), 2);
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

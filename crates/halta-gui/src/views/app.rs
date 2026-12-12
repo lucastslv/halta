@@ -8,8 +8,8 @@ use std::sync::mpsc;
 
 use halta::turing::{BatchEntry, run_batch};
 use rune::{
-    Cursor, El, FileDialogOptions, FileHandle, Key, KeyEvent, Tx, WakeKey, Waker, col, el, row,
-    text,
+    Cursor, Drag, El, FileDialogOptions, FileHandle, Key, KeyEvent, Phase, Tx, WakeKey, Waker,
+    col, el, row, text,
 };
 
 use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view};
@@ -39,10 +39,12 @@ pub enum AppMode {
 pub enum IoEvent {
     Loaded {
         name: String,
+        disk_path: Option<PathBuf>,
         result: Result<String, String>,
     },
     Saved {
         name: String,
+        disk_path: Option<PathBuf>,
         result: Result<(), String>,
     },
     BatchDone {
@@ -58,6 +60,7 @@ pub enum IoEvent {
 /// Complete single-owner application state for Halta on Rune.
 pub struct HaltaState {
     pub doc: DocumentModel,
+    pub saved_disk_path: Option<PathBuf>,
     pub sim: SimulationState,
     pub batch: BatchState,
     pub canvas: CanvasState,
@@ -87,6 +90,7 @@ impl HaltaState {
         let inspector = InspectorState::new(&doc);
         Self {
             doc,
+            saved_disk_path: None,
             sim: SimulationState::new(tape_count),
             batch: BatchState::new(tape_count),
             canvas,
@@ -104,6 +108,15 @@ impl HaltaState {
             io_tx,
             io_rx,
         }
+    }
+
+    /// Creates state from a document loaded from an actual file on disk,
+    /// enabling direct `Ctrl+S` overwrites without re-opening the Save dialog.
+    pub fn from_disk_document(doc: DocumentModel) -> Self {
+        let disk_path = doc.file_path.clone();
+        let mut state = Self::from_document(doc);
+        state.saved_disk_path = disk_path;
+        state
     }
 
     /// Default startup state: loads the classic `a^n b^n` fixture so the user
@@ -128,8 +141,17 @@ impl HaltaState {
     }
 
     pub fn replace_document(&mut self, next: DocumentModel) {
+        self.replace_document_with_disk_path(next, None);
+    }
+
+    pub fn replace_document_with_disk_path(
+        &mut self,
+        next: DocumentModel,
+        disk_path: Option<PathBuf>,
+    ) {
         let tapes = next.machine.tape_count();
         self.doc = next;
+        self.saved_disk_path = disk_path;
         self.sim.on_document_replaced(tapes);
         self.batch.on_document_replaced(tapes);
         self.canvas.on_document_replaced();
@@ -227,7 +249,40 @@ impl HaltaState {
         });
     }
 
-    pub fn save_file_dialog(&mut self, tx: &mut Tx) {
+    /// Saves directly to the current on-disk path on desktop when known;
+    /// otherwise (new document, built-in example, or web) opens Save As.
+    pub fn save_document(&mut self, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = self.saved_disk_path.clone() {
+            let xml = match self.doc.to_xml_string() {
+                Ok(xml) => xml,
+                Err(err) => {
+                    self.set_notice(format!("Erro ao serializar .jff: {err}"), true);
+                    return;
+                }
+            };
+            if self.waker.is_some() {
+                self.spawn_write_jff(FileHandle::from_path(path), xml);
+            } else {
+                match self.doc.save_to_file(&path) {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("maquina.jff");
+                        self.set_notice(format!("Salvo: {name}"), false);
+                    }
+                    Err(err) => {
+                        self.set_notice(format!("Erro ao salvar: {err}"), true);
+                    }
+                }
+            }
+            return;
+        }
+        self.save_as_file_dialog(tx);
+    }
+
+    pub fn save_as_file_dialog(&mut self, tx: &mut Tx) {
         let suggested = self
             .doc
             .file_path
@@ -236,6 +291,11 @@ impl HaltaState {
             .and_then(|n| n.to_str())
             .unwrap_or("maquina.jff")
             .to_string();
+        let directory = self
+            .saved_disk_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
         let xml = match self.doc.to_xml_string() {
             Ok(xml) => xml,
             Err(err) => {
@@ -244,7 +304,8 @@ impl HaltaState {
             }
         };
         let opts = FileDialogOptions {
-            title: "Salvar Máquina de Turing (.jff)".to_string(),
+            title: "Salvar Como (.jff)".to_string(),
+            directory,
             file_name: Some(suggested),
             filters: vec![("JFLAP (.jff)".to_string(), vec!["jff".to_string()])],
             ..FileDialogOptions::default()
@@ -258,6 +319,7 @@ impl HaltaState {
 
     pub fn spawn_read_jff(&self, handle: FileHandle) {
         let name = handle.name().to_string();
+        let disk_path = handle.path().map(|p| p.to_path_buf());
         let tx = self.io_tx.clone();
         let waker = self.waker.clone();
 
@@ -268,7 +330,11 @@ impl HaltaState {
                     .read_bytes()
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()));
-                let _ = tx.send(IoEvent::Loaded { name, result });
+                let _ = tx.send(IoEvent::Loaded {
+                    name,
+                    disk_path,
+                    result,
+                });
                 if let Some(w) = waker {
                     w();
                 }
@@ -283,7 +349,11 @@ impl HaltaState {
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()));
-                let _ = tx.send(IoEvent::Loaded { name, result });
+                let _ = tx.send(IoEvent::Loaded {
+                    name,
+                    disk_path,
+                    result,
+                });
                 if let Some(w) = waker {
                     w();
                 }
@@ -293,6 +363,7 @@ impl HaltaState {
 
     pub fn spawn_write_jff(&self, handle: FileHandle, xml: String) {
         let name = handle.name().to_string();
+        let disk_path = handle.path().map(|p| p.to_path_buf());
         let tx = self.io_tx.clone();
         let waker = self.waker.clone();
 
@@ -300,7 +371,11 @@ impl HaltaState {
         {
             let _ = rune::task::spawn("halta-write-jff", move || {
                 let result = handle.write_bytes(xml.as_bytes()).map_err(|e| e.to_string());
-                let _ = tx.send(IoEvent::Saved { name, result });
+                let _ = tx.send(IoEvent::Saved {
+                    name,
+                    disk_path,
+                    result,
+                });
                 if let Some(w) = waker {
                     w();
                 }
@@ -311,7 +386,11 @@ impl HaltaState {
         {
             wasm_bindgen_futures::spawn_local(async move {
                 let result = handle.write(xml.as_bytes()).await.map_err(|e| e.to_string());
-                let _ = tx.send(IoEvent::Saved { name, result });
+                let _ = tx.send(IoEvent::Saved {
+                    name,
+                    disk_path,
+                    result,
+                });
                 if let Some(w) = waker {
                     w();
                 }
@@ -432,23 +511,38 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
     while let Ok(ev) = s.io_rx.try_recv() {
         changed = true;
         match ev {
-            IoEvent::Loaded { name, result } => match result {
-                Ok(xml) => match DocumentModel::from_xml_str(&xml, Some(PathBuf::from(&name))) {
-                    Ok(model) => {
-                        s.replace_document(model);
-                        s.set_notice(format!("Aberto: {name}"), false);
+            IoEvent::Loaded {
+                name,
+                disk_path,
+                result,
+            } => match result {
+                Ok(xml) => {
+                    let display_path = disk_path.clone().or_else(|| Some(PathBuf::from(&name)));
+                    match DocumentModel::from_xml_str(&xml, display_path) {
+                        Ok(model) => {
+                            s.replace_document_with_disk_path(model, disk_path);
+                            s.set_notice(format!("Aberto: {name}"), false);
+                        }
+                        Err(err) => {
+                            s.set_notice(format!("Erro ao abrir .jff: {err}"), true);
+                        }
                     }
-                    Err(err) => {
-                        s.set_notice(format!("Erro ao abrir .jff: {err}"), true);
-                    }
-                },
+                }
                 Err(err) => {
                     s.set_notice(format!("Erro ao ler '{name}': {err}"), true);
                 }
             },
-            IoEvent::Saved { name, result } => match result {
+            IoEvent::Saved {
+                name,
+                disk_path,
+                result,
+            } => match result {
                 Ok(()) => {
-                    s.doc.mark_saved(Some(PathBuf::from(&name)));
+                    let saved_path = disk_path.clone().or_else(|| Some(PathBuf::from(&name)));
+                    if disk_path.is_some() {
+                        s.saved_disk_path = disk_path;
+                    }
+                    s.doc.mark_saved(saved_path);
                     s.set_notice(format!("Salvo: {name}"), false);
                 }
                 Err(err) => {
@@ -537,8 +631,12 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_file_dialog(tx);
             return true;
         }
+        Key::Command('s') if ev.mods.shift => {
+            s.save_as_file_dialog(tx);
+            return true;
+        }
         Key::Command('s') => {
-            s.save_file_dialog(tx);
+            s.save_document(tx);
             return true;
         }
         Key::Command('=') | Key::Command('+') => {
@@ -610,7 +708,7 @@ pub fn view(state: &HaltaState, _cx: &mut rune::Cx<HaltaState>) -> El {
 
     if state.show_inspector {
         top_row = top_row
-            .child(el().key("halta-insp-sep").w(1.0).h_full().fill(theme::border_color()))
+            .child(render_inspector_resizer())
             .child(inspector_panel_view(state));
     }
 
@@ -625,22 +723,12 @@ pub fn view(state: &HaltaState, _cx: &mut rune::Cx<HaltaState>) -> El {
         AppMode::Editor => {}
         AppMode::Simulator => {
             workspace = workspace
-                .child(
-                    el().key("halta-dock-sep")
-                        .w_full()
-                        .h(1.0)
-                        .fill(theme::border_color()),
-                )
+                .child(render_dock_resizer())
                 .child(simulator_dock_view(state));
         }
         AppMode::MultipleRun => {
             workspace = workspace
-                .child(
-                    el().key("halta-dock-sep")
-                        .w_full()
-                        .h(1.0)
-                        .fill(theme::border_color()),
-                )
+                .child(render_dock_resizer())
                 .child(batch_dock_view(state));
         }
     }
@@ -689,7 +777,11 @@ fn render_toolbar(state: &HaltaState) -> El {
         }))
         .child(tb_btn("tb-save", "Salvar", false, |s: &mut HaltaState, tx| {
             s.show_examples_menu = false;
-            s.save_file_dialog(tx);
+            s.save_document(tx);
+        }))
+        .child(tb_btn("tb-save-as", "Salvar Como", false, |s: &mut HaltaState, tx| {
+            s.show_examples_menu = false;
+            s.save_as_file_dialog(tx);
         }))
         .child(tb_btn(
             "tb-examples",
@@ -1100,4 +1192,42 @@ fn tool_btn(key: &'static str, label: &'static str, active: bool, tool: EditorTo
 
 fn tb_divider() -> El {
     el().size(1.0, 18.0).fill(theme::border_color())
+}
+
+fn render_inspector_resizer() -> El {
+    el().key("halta-insp-resizer")
+        .w(5.0)
+        .h_full()
+        .center()
+        .fill(theme::chrome_bg())
+        .hover(theme::accent_blue_soft())
+        .cursor(Cursor::ResizeColumn)
+        .on_drag(|s: &mut HaltaState, d: &mut Drag, tx: &mut Tx| match d.phase {
+            Phase::Down => d.data = s.inspector_width,
+            Phase::Move => {
+                s.inspector_width = (d.data - d.dx).clamp(240.0, 520.0);
+                tx.instant();
+            }
+            Phase::Up => {}
+        })
+        .child(el().w(1.0).h_full().fill(theme::border_color()).inert())
+}
+
+fn render_dock_resizer() -> El {
+    el().key("halta-dock-resizer")
+        .w_full()
+        .h(5.0)
+        .center()
+        .fill(theme::chrome_bg())
+        .hover(theme::accent_blue_soft())
+        .cursor(Cursor::ResizeRow)
+        .on_drag(|s: &mut HaltaState, d: &mut Drag, tx: &mut Tx| match d.phase {
+            Phase::Down => d.data = s.dock_height,
+            Phase::Move => {
+                s.dock_height = (d.data - d.dy).clamp(160.0, 480.0);
+                tx.instant();
+            }
+            Phase::Up => {}
+        })
+        .child(el().w_full().h(1.0).fill(theme::border_color()).inert())
 }
