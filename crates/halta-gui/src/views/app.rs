@@ -8,8 +8,8 @@ use std::sync::mpsc;
 
 use halta::turing::{BatchEntry, run_batch};
 use rune::{
-    ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Icon, Key, KeyEvent, Phase,
-    Shadow, Tx, WakeKey, Waker, col, el, icon, row, text,
+    Anim, ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Icon, Key, KeyEvent,
+    Phase, Shadow, Tx, WakeKey, Waker, col, el, icon, row, text,
 };
 
 use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view};
@@ -64,6 +64,16 @@ impl MenuId {
     pub fn prev(self) -> Self {
         let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
         Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub fn key_suffix(self) -> &'static str {
+        match self {
+            MenuId::File => "file",
+            MenuId::Edit => "edit",
+            MenuId::Simulate => "sim",
+            MenuId::View => "view",
+            MenuId::Help => "help",
+        }
     }
 }
 
@@ -643,6 +653,7 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 || s.canvas.context_menu.is_some()
             {
                 s.close_overlays();
+                tx.instant();
                 return true;
             }
             s.canvas.pending_transition_from = None;
@@ -651,12 +662,14 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right if s.open_menu.is_some() => {
             if let Some(m) = s.open_menu {
                 s.open_menu = Some(m.next());
+                tx.instant();
             }
             return true;
         }
         Key::Left if s.open_menu.is_some() => {
             if let Some(m) = s.open_menu {
                 s.open_menu = Some(m.prev());
+                tx.instant();
             }
             return true;
         }
@@ -940,9 +953,12 @@ fn render_title_menu_bar(state: &HaltaState, insets: ChromeInsets) -> El {
         );
 
     if state.open_menu.is_some() {
-        title_drag_area = title_drag_area.on_press(|s: &mut HaltaState| {
-            s.open_menu = None;
-        });
+        title_drag_area = title_drag_area
+            .press_on_down()
+            .on_press(|s: &mut HaltaState, tx: &mut Tx| {
+                s.open_menu = None;
+                tx.instant();
+            });
     }
 
     let mode_tag = match state.mode {
@@ -997,18 +1013,22 @@ fn menu_trigger(
         .center()
         .radius(2.0)
         .no_window_drag()
+        .press_on_down()
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut HaltaState| {
+        .on_press(move |s: &mut HaltaState, tx: &mut Tx| {
             s.canvas.context_menu = None;
             s.open_menu = if s.open_menu == Some(id) {
                 None
             } else {
                 Some(id)
             };
+            tx.instant();
         })
-        .on_hover(move |s: &mut HaltaState| {
-            if s.open_menu.is_some() && s.open_menu != Some(id) {
+        .on_hover_change(move |s: &mut HaltaState, hovered: bool, tx: &mut Tx| {
+            if hovered && s.open_menu.is_some() && s.open_menu != Some(id) {
                 s.open_menu = Some(id);
+                tx.instant();
             }
         })
         .child(
@@ -1059,14 +1079,17 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
 
     let mut popup = theme::menu_popup(
         col()
-            .key("halta-menu-dropdown")
+            .key(format!("halta-menu-dropdown-{}", menu.key_suffix()))
             .role("menu")
             .absolute(x, TITLEBAR_HEIGHT)
             .w(width)
             .padding(3.0)
             .gap(1.0),
     )
-    .modal(true, |s: &mut HaltaState| s.open_menu = None)
+    .modal_tx(true, |s: &mut HaltaState, tx: &mut Tx| {
+        s.open_menu = None;
+        tx.instant();
+    })
     .modal_scope("halta-body");
 
     match menu {
@@ -1469,8 +1492,12 @@ fn menu_action(
     if enabled {
         item = item
             .hover(theme::accent_blue_soft())
+            .hover_motion(Anim::INSTANT, Anim::INSTANT)
             .cursor(Cursor::Pointer)
-            .on_press(action);
+            .on_press(move |s: &mut HaltaState, tx: &mut Tx| {
+                action(s, tx);
+                tx.instant();
+            });
     } else {
         item = item.disabled(true);
     }

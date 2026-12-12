@@ -484,17 +484,20 @@ mod tests {
         rt.pointer_up(fx, fy);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.open_menu, Some(MenuId::File));
-        assert!(rt.find("halta-menu-dropdown").is_some());
+        assert!(rt.find("halta-menu-dropdown-file").is_some());
 
-        // Hovering another top-level menu while one is open immediately switches the dropdown.
+        // Hovering another top-level menu while one is open immediately switches the dropdown
+        // with zero slide/spring animation.
         rt.pointer_move(edx, edy);
         rt.frame(2.0 / 60.0);
         assert_eq!(rt.state.open_menu, Some(MenuId::Edit));
+        assert!(rt.find("halta-menu-dropdown-edit").is_some());
         assert!(rt.find("mi-undo").is_some());
 
         rt.pointer_move(smx, smy);
         rt.frame(3.0 / 60.0);
         assert_eq!(rt.state.open_menu, Some(MenuId::Simulate));
+        assert!(rt.find("halta-menu-dropdown-sim").is_some());
         assert!(rt.find("mi-sim-step").is_some());
 
         // Hover back to File and click the 2-tape copy example.
