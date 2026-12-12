@@ -894,12 +894,13 @@ fn render_title_menu_bar(state: &HaltaState, insets: ChromeInsets) -> El {
 
     let mut emblem = el()
         .key("titlebar-logo")
-        .size(22.0, 22.0)
-        .padding(2.0)
+        .size(23.0, 23.0)
+        .padding(1.5)
         .center()
         .radius(2.0)
-        .fill(theme::chrome_light())
-        .border(1.0, theme::titlebar_border())
+        .fill(rune::Color::srgb(0x4E6885))
+        .gradient(rune::Color::srgb(0x3D5878), rune::Color::srgb(0x6E85A0))
+        .border(1.0, rune::Color::srgb(0x7E99B8))
         .no_window_drag()
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut HaltaState, tx: &mut Tx| {
