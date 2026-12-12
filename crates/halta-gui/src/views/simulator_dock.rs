@@ -1,481 +1,513 @@
-//! Bottom interactive simulator dock: multi-tape inputs, Step / Play / Pause / Reset / Run Fast
-//! controls, visual tape strips, and NDTM frontier cards (Freeze / Thaw / Remove).
+//! Bottom Simulator Dock: tape inputs, Play/Pause/Step/Fast Run controls,
+//! live multi-tape view, NDTM frontier management, and computation trace strip.
 
-use gpui_kit::{
-    component::{
-        button::{Button, ButtonVariants as _},
-        input::Input,
-        Sizable as _,
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
-use halta::turing::{ConfigId, ConfigStatus, RunOutcome};
+use halta::turing::{ConfigStatus, RunOutcome};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
 
-use crate::state::document::DocumentStore;
-use crate::state::simulation::SimulationController;
 use crate::theme;
-use crate::views::tape_view::render_tapes_view;
+use crate::views::app::HaltaState;
+use crate::views::tape_view::render_tapes;
 
-pub struct SimulatorDock {
-    doc: Entity<DocumentStore>,
-    sim: Entity<SimulationController>,
-    _subs: Vec<Subscription>,
-}
+pub fn simulator_dock_view(state: &HaltaState) -> El {
+    let tape_count = state.doc.machine.tape_count();
+    let is_playing = state.sim.is_playing;
+    let step_delay_ms = state.sim.step_delay_ms;
 
-impl SimulatorDock {
-    pub fn new(
-        doc: Entity<DocumentStore>,
-        sim: Entity<SimulationController>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let doc_sub = cx.observe(&doc, |_, _, cx| cx.notify());
-        let sim_sub = cx.observe(&sim, |_, _, cx| cx.notify());
-        Self {
-            doc,
-            sim,
-            _subs: vec![doc_sub, sim_sub],
-        }
-    }
-}
-
-impl Render for SimulatorDock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let machine = self.doc.read(cx).model.machine.clone();
-        let sim_ref = self.sim.read(cx);
-
-        let tape_inputs = sim_ref.tape_inputs.clone();
-        let is_playing = sim_ref.is_playing;
-        let step_delay_ms = sim_ref.step_delay_ms;
-        let last_error = sim_ref.last_error.clone();
-        let fast_result = sim_ref.fast_result.clone();
-        let inspected_step = sim_ref.inspected_trace_step;
-        let selected_config = sim_ref.selected_config;
-        let displayed_cfg = sim_ref.displayed_configuration().cloned();
-        let scroll_offsets = sim_ref.tape_scroll_offsets.clone();
-        let has_session = sim_ref.session.is_some();
-        let total_generated = sim_ref
-            .session
-            .as_ref()
-            .map_or(0, |s| s.configurations_generated());
-
-        let frontier_cards: Vec<(ConfigId, String, usize, ConfigStatus, Vec<String>)> = sim_ref
-            .session
-            .as_ref()
-            .map(|s| {
-                s.frontier()
-                    .into_iter()
-                    .map(|cfg| {
-                        let st_name = machine
-                            .state_name(cfg.state)
-                            .map_or_else(|| format!("q{}", cfg.state), ToString::to_string);
-                        (cfg.id, st_name, cfg.step_index, cfg.status, cfg.outputs())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        div()
-            .size_full()
-            .bg(theme::chrome_bg())
-            .border_t_1()
-            .border_color(theme::border_color())
-            .flex()
-            .flex_col()
-            // Controls & Inputs Bar
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .bg(theme::panel_bg())
-                    .border_b_1()
-                    .border_color(theme::border_color())
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(tape_inputs.iter().enumerate().map(|(idx, ent)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme::text_secondary())
-                                    .child(format!("F{}:", idx + 1)),
-                            )
-                            .child(div().w(px(150.0)).child(Input::new(ent).small()))
-                    }))
-                    .child(
-                        div()
-                            .h(px(18.0))
-                            .w(px(1.0))
-                            .bg(theme::border_color()),
-                    )
-                    .child(
-                        Button::new("sim-start-reset")
-                            .small()
-                            .label(if has_session { "Reiniciar" } else { "Iniciar" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| s.start_or_reset(cx));
-                            })),
-                    )
-                    .child(
-                        Button::new("sim-step")
-                            .primary()
-                            .small()
-                            .label("Passo (Step)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| {
-                                    s.step_once(cx);
-                                });
-                            })),
-                    )
-                    .child(
-                        Button::new("sim-play-pause")
-                            .small()
-                            .label(if is_playing { "Pausar" } else { "Play" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| s.toggle_play(cx));
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(speed_pill("spd-fast", "2.5x", step_delay_ms <= 160, cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| s.set_step_delay_ms(120, cx));
-                            })))
-                            .child(speed_pill("spd-med", "1x", step_delay_ms > 160 && step_delay_ms <= 550, cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| s.set_step_delay_ms(400, cx));
-                            })))
-                            .child(speed_pill("spd-slow", "0.5x", step_delay_ms > 550, cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| s.set_step_delay_ms(900, cx));
-                            }))),
-                    )
-                    .child(
-                        Button::new("sim-fast-run")
-                            .success()
-                            .small()
-                            .label("Run Fast (BFS)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sim.update(cx, |s, cx| s.run_fast_now(cx));
-                            })),
-                    ),
-            )
-            // Optional error / fast run / trace banner
-            .when_some(last_error, |el, err| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme::danger_bg())
-                        .border_b_1()
-                        .border_color(theme::border_light())
-                        .text_xs()
-                        .text_color(theme::danger_fg())
-                        .child(format!("Erro de simulação: {err}")),
-                )
-            })
-            .when_some(fast_result, |el, res| {
-                let (bg, fg, label) = match res.outcome {
-                    RunOutcome::Accepted => (theme::success_bg(), theme::success_fg(), "ACEITO"),
-                    RunOutcome::Rejected => (theme::danger_bg(), theme::danger_fg(), "REJEITADO"),
-                    RunOutcome::LimitExceeded => {
-                        (theme::warning_bg(), theme::warning_fg(), "LIMITE EXCEDIDO")
-                    }
-                };
-                let outputs_str = res
-                    .outputs
-                    .as_ref()
-                    .map(|outs| format!(" · Saídas: {:?}", outs))
-                    .unwrap_or_default();
-                el.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(bg)
-                        .border_b_1()
-                        .border_color(theme::border_light())
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(format!(
-                            "Run Fast: {label} em {} passo(s) ({} configurações geradas){outputs_str}",
-                            res.steps, res.configurations_generated
-                        )),
-                )
-            })
-            .when_some(inspected_step, |el, step| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme::accent_blue_soft())
-                        .border_b_1()
-                        .border_color(theme::border_light())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(theme::accent_blue())
-                        .child(format!("Inspecionando passo histórico #{step} do Trace"))
+    // 1. Controls & Tape inputs bar
+    let mut inputs_row = row().gap(8.0).center_y().flex_wrap();
+    for (idx, edit) in state.sim.tape_inputs.iter().enumerate() {
+        let lbl = if tape_count > 1 {
+            format!("Fita {}:", idx + 1)
+        } else {
+            "Entrada:".to_string()
+        };
+        inputs_row = inputs_row.child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(text(lbl).font(theme::FONT_LABEL).color(theme::text_secondary()))
+                .child(
+                    row()
+                        .key(format!("sim-tape-box-{idx}"))
+                        .w(156.0)
+                        .h(28.0)
+                        .px(8.0)
+                        .center_y()
+                        .radius(4.0)
+                        .fill(theme::panel_bg())
+                        .border(1.0, theme::border_color())
+                        .clip_rounded(4.0)
                         .child(
-                            Button::new("dock-back-live")
-                                .small()
-                                .label("Voltar ao Atual")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sim.update(cx, |s, cx| s.inspect_trace_step(None, cx));
-                                })),
+                            text_input(edit, theme::FONT_MONO)
+                                .key(format!("sim-tape-input-{idx}"))
+                                .label(format!("Entrada da fita {}", idx + 1))
+                                .placeholder("vazio = □", theme::text_muted())
+                                .color(theme::text_primary())
+                                .caret(theme::accent_blue(), theme::accent_blue_soft())
+                                .single_line()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .on_edit(move |s: &mut HaltaState| &mut s.sim.tape_inputs[idx])
+                                .on_submit(|s: &mut HaltaState, _: &mut Tx| {
+                                    s.sim.start_or_reset(&s.doc.machine, &s.doc.sim_config);
+                                }),
                         ),
-                )
-            })
-            // Main body: Tapes on left, NDTM Frontier on right
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .id("sim-tapes-scroll")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .p_3()
-                            .child(match displayed_cfg {
-                                Some(cfg) => render_tapes_view(&cfg, &scroll_offsets, self.sim.clone()),
-                                None => div()
-                                    .p_4()
-                                    .text_xs()
-                                    .text_color(theme::text_secondary())
-                                    .child("Informe a entrada da(s) fita(s) acima e clique em Iniciar, Passo (Step) ou Run Fast.")
-                                    .into_any_element(),
-                            }),
-                    )
-                    .when(has_session, |el| {
-                        el.child(
-                            div()
-                                .id("sim-frontier-panel")
-                                .w(px(300.0))
-                                .border_l_1()
-                                .border_color(theme::border_color())
-                                .bg(theme::panel_bg())
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .bg(theme::subtle_bg())
-                                        .border_b_1()
-                                        .border_color(theme::border_light())
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text_primary())
-                                        .child(format!(
-                                            "Fronteira ({}) · Total: {total_generated}",
-                                            frontier_cards.len()
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .id("sim-frontier-scroll")
-                                        .flex_1()
-                                        .overflow_y_scroll()
-                                        .p_2()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .children(frontier_cards.into_iter().map(
-                                            |(id, st_name, step_idx, status, outputs)| {
-                                                let is_sel = selected_config == Some(id);
-                                                let (pill_bg, pill_fg, pill_text) = match status {
-                                                    ConfigStatus::Active => (
-                                                        theme::accent_blue_soft(),
-                                                        theme::accent_blue(),
-                                                        "Ativo",
-                                                    ),
-                                                    ConfigStatus::Accepted => (
-                                                        theme::success_bg(),
-                                                        theme::success_fg(),
-                                                        "Aceito",
-                                                    ),
-                                                    ConfigStatus::Rejected => (
-                                                        theme::danger_bg(),
-                                                        theme::danger_fg(),
-                                                        "Rejeitado",
-                                                    ),
-                                                    ConfigStatus::Frozen => (
-                                                        theme::purple_bg(),
-                                                        theme::purple_fg(),
-                                                        "Congelado",
-                                                    ),
-                                                };
-
-                                                div()
-                                                    .id(("frontier-card", id))
-                                                    .p_2()
-                                                    .rounded_md()
-                                                    .border_1()
-                                                    .border_color(if is_sel {
-                                                        theme::accent_blue()
-                                                    } else {
-                                                        theme::border_light()
-                                                    })
-                                                    .bg(if is_sel {
-                                                        theme::tape_head_bg()
-                                                    } else {
-                                                        theme::subtle_bg()
-                                                    })
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.sim.update(cx, |s, cx| {
-                                                            s.select_config(id, cx);
-                                                        });
-                                                    }))
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_color(theme::text_primary())
-                                                                    .child(format!(
-                                                                        "C{id} · {st_name} (passo {step_idx})"
-                                                                    )),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .px_2()
-                                                                    .py(px(1.0))
-                                                                    .rounded_sm()
-                                                                    .bg(pill_bg)
-                                                                    .text_size(px(10.0))
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_color(pill_fg)
-                                                                    .child(pill_text),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(10.5))
-                                                                    .font_family("monospace")
-                                                                    .text_color(theme::text_secondary())
-                                                                    .child(format!("out: {}", outputs.join(" | "))),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap_1()
-                                                                    .when(status == ConfigStatus::Active, |row| {
-                                                                        row.child(mini_action_btn(
-                                                                            ("frz", id),
-                                                                            "Congelar",
-                                                                            cx.listener(move |this, _, _, cx| {
-                                                                                cx.stop_propagation();
-                                                                                this.sim.update(cx, |s, cx| s.freeze(id, cx));
-                                                                            }),
-                                                                        ))
-                                                                    })
-                                                                    .when(status == ConfigStatus::Frozen, |row| {
-                                                                        row.child(mini_action_btn(
-                                                                            ("thw", id),
-                                                                            "Descongelar",
-                                                                            cx.listener(move |this, _, _, cx| {
-                                                                                cx.stop_propagation();
-                                                                                this.sim.update(cx, |s, cx| s.thaw(id, cx));
-                                                                            }),
-                                                                        ))
-                                                                    })
-                                                                    .child(mini_action_btn(
-                                                                        ("rmv", id),
-                                                                        "✕",
-                                                                        cx.listener(move |this, _, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                            this.sim.update(cx, |s, cx| s.remove_config(id, cx));
-                                                                        }),
-                                                                    )),
-                                                            ),
-                                                    )
-                                            },
-                                        )),
-                                ),
-                        )
-                    }),
-            )
+                ),
+        );
     }
+
+    let controls_row = row()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(sim_btn(
+            "sim-start",
+            if state.sim.session.is_some() {
+                "Resetar"
+            } else {
+                "Iniciar"
+            },
+            false,
+            |s: &mut HaltaState, _: &mut Tx| {
+                s.sim.start_or_reset(&s.doc.machine, &s.doc.sim_config);
+            },
+        ))
+        .child(sim_btn(
+            "sim-step",
+            "Passo (F10)",
+            true,
+            |s: &mut HaltaState, _: &mut Tx| {
+                s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
+            },
+        ))
+        .child(sim_btn(
+            "sim-play",
+            if is_playing { "Pausar" } else { "Play" },
+            is_playing,
+            |s: &mut HaltaState, tx: &mut Tx| {
+                s.sim
+                    .toggle_play(&s.doc.machine, &s.doc.sim_config, tx.clock());
+                if s.sim.is_playing {
+                    tx.wake_at_key(crate::views::app::PLAY_WAKE_KEY, s.sim.next_step_clock);
+                } else {
+                    tx.cancel_wake(crate::views::app::PLAY_WAKE_KEY);
+                }
+            },
+        ))
+        .child(sim_btn(
+            "sim-fast",
+            "Fast Run",
+            false,
+            |s: &mut HaltaState, _: &mut Tx| {
+                s.sim.run_fast_now(&s.doc.machine, &s.doc.sim_config);
+            },
+        ))
+        .child(speed_pill("spd-fast", "150ms", step_delay_ms == 150, 150))
+        .child(speed_pill("spd-med", "400ms", step_delay_ms == 400, 400))
+        .child(speed_pill("spd-slow", "900ms", step_delay_ms == 900, 900));
+
+    let status_pill = render_status_pill(state);
+
+    let top_bar = row()
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .justify_between()
+        .center_y()
+        .flex_wrap()
+        .fill(theme::chrome_bg())
+        .child(row().gap(10.0).center_y().flex_wrap().child(inputs_row).child(controls_row))
+        .child(status_pill);
+
+    // 2. Main dock content: left = tapes + trace, right = NDTM frontier
+    let displayed_cfg = state.sim.displayed_configuration();
+    let tapes_el = render_tapes(displayed_cfg, tape_count, &state.sim.tape_scroll_offsets);
+
+    let mut left_col = col()
+        .key("sim-left-col")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .child(tapes_el.key("sim-tapes"));
+
+    if let Some(err) = &state.sim.last_error {
+        left_col = left_col.child(
+            el().key("sim-error")
+                .w_full()
+                .padding(8.0)
+                .radius(4.0)
+                .fill(theme::danger_bg())
+                .border(1.0, theme::danger_fg())
+                .child(text(err.clone()).font(theme::FONT_SMALL).color(theme::danger_fg())),
+        );
+    }
+
+    let trace = state.sim.current_trace();
+    if !trace.is_empty() {
+        left_col = left_col.child(render_trace_strip(state, &trace).key("sim-trace"));
+    }
+
+    let mut body = row()
+        .key("sim-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(10.0)
+        .gap(10.0)
+        .child(
+            col()
+                .key("sim-scroll-area")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .scroll(ScrollSpec::default())
+                .child(left_col),
+        );
+
+    if let Some(sim) = &state.sim.session {
+        body = body.child(render_frontier_panel(state, sim).key("sim-frontier"));
+    }
+
+    col()
+        .key("halta-simulator-dock")
+        .w_full()
+        .h(250.0)
+        .fill(theme::panel_bg())
+        .border(1.0, theme::border_color())
+        .child(top_bar)
+        .child(el().w_full().h(1.0).fill(theme::border_color()))
+        .child(body)
 }
 
-fn speed_pill(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px_2()
-        .py(px(3.0))
-        .rounded_sm()
-        .border_1()
-        .border_color(if active {
+fn render_status_pill(state: &HaltaState) -> El {
+    let (label, bg, fg): (String, Color, Color) = if let Some(fast) = &state.sim.fast_result {
+        match fast.outcome {
+            RunOutcome::Accepted => (
+                format!("ACEITO ({} passos)", fast.steps),
+                theme::success_bg(),
+                theme::success_fg(),
+            ),
+            RunOutcome::Rejected => (
+                format!("REJEITADO ({} passos)", fast.steps),
+                theme::danger_bg(),
+                theme::danger_fg(),
+            ),
+            RunOutcome::LimitExceeded => (
+                format!("LIMITE EXCEDIDO ({} passos)", fast.steps),
+                theme::warning_bg(),
+                theme::warning_fg(),
+            ),
+        }
+    } else if let Some(sim) = &state.sim.session {
+        let steps = state.sim.steps_taken;
+        let frozen_count = sim
+            .frontier()
+            .iter()
+            .filter(|c| c.status == ConfigStatus::Frozen)
+            .count();
+        if sim.has_accepted() {
+            (
+                format!("ACEITO ({steps} passos)"),
+                theme::success_bg(),
+                theme::success_fg(),
+            )
+        } else if sim.active_count() > 0 {
+            (
+                format!("PASSO {steps} · {} ativo(s)", sim.active_count()),
+                theme::accent_blue_soft(),
+                theme::accent_blue(),
+            )
+        } else if frozen_count > 0 {
+            (
+                format!("CONGELADO ({steps} passos)"),
+                theme::purple_bg(),
+                theme::purple_fg(),
+            )
+        } else {
+            (
+                format!("REJEITADO ({steps} passos)"),
+                theme::danger_bg(),
+                theme::danger_fg(),
+            )
+        }
+    } else {
+        (
+            "PRONTO".to_string(),
+            theme::subtle_bg(),
+            theme::text_secondary(),
+        )
+    };
+
+    el().px(10.0)
+        .py(4.0)
+        .radius(4.0)
+        .fill(bg)
+        .border(1.0, fg)
+        .child(text(label).font(theme::FONT_SMALL).color(fg))
+}
+
+fn render_trace_strip(
+    state: &HaltaState,
+    trace: &[&halta::turing::Configuration],
+) -> El {
+    let machine = &state.doc.machine;
+    let inspected = state.sim.inspected_trace_step;
+    let total = trace.len();
+    let start_idx = total.saturating_sub(14);
+
+    let mut chips = row().gap(4.0).center_y().flex_wrap();
+    if start_idx > 0 {
+        chips = chips.child(
+            text(format!("+{start_idx} anteriores…"))
+                .font(theme::FONT_SMALL)
+                .color(theme::text_muted()),
+        );
+    }
+
+    for (idx, cfg) in trace.iter().enumerate().skip(start_idx) {
+        let name = machine
+            .state(cfg.state)
+            .map(|s| s.name.as_str())
+            .unwrap_or("?");
+        let is_selected = inspected == Some(idx) || (inspected.is_none() && idx + 1 == total);
+        let bg = if is_selected {
             theme::accent_blue()
         } else {
-            theme::border_color()
+            theme::subtle_bg()
+        };
+        let fg = if is_selected {
+            theme::panel_bg()
+        } else {
+            theme::text_primary()
+        };
+        chips = chips.child(
+            el().key(format!("trace-step-{idx}"))
+                .role("button")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(bg)
+                .border(1.0, theme::border_color())
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut HaltaState| {
+                    let next = if idx + 1 == total { None } else { Some(idx) };
+                    s.sim.inspect_trace_step(next);
+                })
+                .child(text(format!("{idx}:{name}")).font(theme::FONT_MONO_SMALL).color(fg)),
+        );
+    }
+
+    row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(text("Trace:").font(theme::FONT_SMALL).color(theme::text_secondary()))
+        .child(chips)
+}
+
+fn render_frontier_panel(
+    state: &HaltaState,
+    sim: &halta::turing::OwnedStepSimulator,
+) -> El {
+    let frontier = sim.frontier();
+    let machine = &state.doc.machine;
+    let selected = state.sim.selected_config;
+
+    let mut list = col().w_full().gap(4.0);
+    for cfg in frontier.iter().take(24) {
+        let id = cfg.id;
+        let state_name = machine
+            .state(cfg.state)
+            .map(|s| s.name.as_str())
+            .unwrap_or("?");
+        let is_sel = selected == Some(id);
+        let (badge_txt, badge_bg, badge_fg) = match cfg.status {
+            ConfigStatus::Active => ("ATIVO", theme::accent_blue_soft(), theme::accent_blue()),
+            ConfigStatus::Accepted => ("ACEITO", theme::success_bg(), theme::success_fg()),
+            ConfigStatus::Rejected => ("REJ.", theme::danger_bg(), theme::danger_fg()),
+            ConfigStatus::Frozen => ("CONG.", theme::purple_bg(), theme::purple_fg()),
+        };
+
+        let mut actions = row().gap(3.0).center_y();
+        match cfg.status {
+            ConfigStatus::Active => {
+                actions = actions.child(mini_action_btn(
+                    format!("frz-{id}"),
+                    "❄",
+                    move |s: &mut HaltaState| s.sim.freeze(id),
+                ));
+            }
+            ConfigStatus::Frozen => {
+                actions = actions.child(mini_action_btn(
+                    format!("thw-{id}"),
+                    "▶",
+                    move |s: &mut HaltaState| s.sim.thaw(id),
+                ));
+            }
+            _ => {}
+        }
+        actions = actions.child(mini_action_btn(
+            format!("rmv-{id}"),
+            "×",
+            move |s: &mut HaltaState| s.sim.remove_config(id),
+        ));
+
+        let item = row()
+            .key(format!("frontier-{id}"))
+            .w_full()
+            .px(6.0)
+            .py(4.0)
+            .radius(4.0)
+            .justify_between()
+            .center_y()
+            .fill(if is_sel {
+                theme::accent_blue_soft()
+            } else {
+                theme::subtle_bg()
+            })
+            .border(
+                1.0,
+                if is_sel {
+                    theme::accent_blue()
+                } else {
+                    theme::border_light()
+                },
+            )
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut HaltaState| s.sim.select_config(id))
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        text(format!("#{id} {state_name}"))
+                            .font(theme::FONT_MONO_SMALL)
+                            .color(theme::text_primary()),
+                    )
+                    .child(
+                        el().px(4.0)
+                            .py(1.0)
+                            .radius(3.0)
+                            .fill(badge_bg)
+                            .child(text(badge_txt).font(theme::FONT_BADGE).color(badge_fg)),
+                    ),
+            )
+            .child(actions);
+
+        list = list.child(item);
+    }
+
+    col()
+        .w(240.0)
+        .h_full()
+        .padding(8.0)
+        .gap(6.0)
+        .radius(6.0)
+        .fill(theme::subtle_bg())
+        .border(1.0, theme::border_light())
+        .child(
+            text(format!("Fronteira NDTM ({})", frontier.len()))
+                .font(theme::FONT_SMALL)
+                .color(theme::text_secondary()),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
+}
+
+fn sim_btn(
+    key: &'static str,
+    label: &'static str,
+    primary: bool,
+    action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .fill(if primary {
+            theme::accent_blue()
+        } else {
+            theme::panel_bg()
         })
-        .bg(if active {
+        .border(
+            1.0,
+            if primary {
+                theme::accent_blue()
+            } else {
+                theme::border_color()
+            },
+        )
+        .hover(if primary {
+            theme::sim_active_stroke()
+        } else {
+            theme::hover_bg()
+        })
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(
+            text(label)
+                .font(theme::FONT_LABEL)
+                .color(if primary {
+                    theme::panel_bg()
+                } else {
+                    theme::text_primary()
+                }),
+        )
+}
+
+fn speed_pill(key: &'static str, label: &'static str, active: bool, ms: u64) -> El {
+    el().key(key)
+        .role("button")
+        .h(24.0)
+        .px(6.0)
+        .center()
+        .radius(4.0)
+        .fill(if active {
             theme::accent_blue_soft()
         } else {
             theme::panel_bg()
         })
-        .text_xs()
-        .text_color(if active {
-            theme::accent_blue()
-        } else {
-            theme::text_secondary()
-        })
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(label)
-        .into_any_element()
+        .border(
+            1.0,
+            if active {
+                theme::accent_blue()
+            } else {
+                theme::border_color()
+            },
+        )
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut HaltaState| s.sim.set_step_delay_ms(ms))
+        .child(
+            text(label)
+                .font(theme::FONT_BADGE)
+                .color(if active {
+                    theme::accent_blue()
+                } else {
+                    theme::text_secondary()
+                }),
+        )
 }
 
-fn mini_action_btn(
-    id: (&'static str, usize),
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px_1()
-        .py(px(1.0))
-        .rounded_sm()
-        .bg(theme::panel_bg())
-        .border_1()
-        .border_color(theme::border_color())
-        .text_size(px(10.0))
-        .text_color(theme::text_primary())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::accent_blue_soft()))
-        .on_click(on_click)
-        .child(label)
-        .into_any_element()
+fn mini_action_btn(key: String, label: &'static str, action: impl Fn(&mut HaltaState) + 'static) -> El {
+    el().key(key)
+        .role("button")
+        .size(20.0, 20.0)
+        .center()
+        .radius(3.0)
+        .fill(theme::panel_bg())
+        .border(1.0, theme::border_color())
+        .hover(theme::hover_bg())
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(text(label).font(theme::FONT_BADGE).color(theme::text_primary()))
 }

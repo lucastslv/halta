@@ -12,3 +12,10 @@ edition = "2024"
 clap = { version = "4", features = ["derive"] }
 quick-xml = "0.37"
 thiserror = "2"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5" }

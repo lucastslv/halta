@@ -1,0 +1,113 @@
+TESTES DA MTU (MTU.jff)
+
+Como rodar no JFLAP:
+1. Abrir MTU.jff
+2. Input > Fast Run
+3. Colar a entrada na fita 1 e deixar as fitas 2 e 3 vazias
+4. Aceita = para no q9 (estado final). Rejeita = para no q19.
+
+Formato da entrada: <codigo de M> 111 <w>
+Cada transicao d(qi, Xj) = (qk, Xl, Dm) vira 0^i 1 0^j 1 0^k 1 0^l 1 0^m
+Simbolos: 0 = 0, 1 = 00, branco = 000. Direcoes: L = 0, R = 00.
+Transicoes separadas por 11. q1 inicial, q2 final.
+
+
+========================================================
+TESTE 1: troca 0 por 1, w = 010 (exemplo da documentacao)
+========================================================
+M:
+  T1: d(q1, 0) = (q1, 1, R)
+  T2: d(q1, 1) = (q1, 1, R)
+  T3: d(q1, branco) = (q2, branco, L)
+
+Entrada:
+01010100100110100101001001101000100100010111010
+
+Esperado: ACEITA em 328 passos, fita 2 = 111
+
+
+========================================================
+TESTE 2: troca 0 por 1, w vazia
+========================================================
+Mesma M do teste 1.
+
+Entrada:
+01010100100110100101001001101000100100010111
+
+Esperado: ACEITA em 194 passos, fita 2 vazia
+
+
+========================================================
+TESTE 3: incremento binario, w = 1011 (11 + 1 = 12)
+========================================================
+M:
+  d(q1, 0) = (q1, 0, R)
+  d(q1, 1) = (q1, 1, R)
+  d(q1, branco) = (q3, branco, L)
+  d(q3, 1) = (q3, 0, L)
+  d(q3, 0) = (q2, 1, L)
+  d(q3, branco) = (q2, 1, L)
+
+Entrada:
+010101010011010010100100110100010001000101100010010001010110001010010010110001000100100101111011
+
+Esperado: ACEITA em 988 passos, fita 2 = 1100
+
+
+========================================================
+TESTE 4: 0^n 1^n, w = 0011
+========================================================
+M (apaga o 0 mais a esquerda e o 1 mais a direita, repete):
+  d(q1, branco) = (q2, branco, R)
+  d(q1, 0) = (q3, branco, R)
+  d(q3, 0) = (q3, 0, R)
+  d(q3, 1) = (q3, 1, R)
+  d(q3, branco) = (q4, branco, L)
+  d(q4, 1) = (q5, branco, L)
+  d(q5, 0) = (q5, 0, L)
+  d(q5, 1) = (q5, 1, L)
+  d(q5, branco) = (q1, branco, R)
+
+Entrada:
+01000100100010011010100010001001100010100010100110001001000100100110001000100001000101100001001000001000101100000101000001010110000010010000010010110000010001010001001110011
+
+Esperado: ACEITA em 3584 passos
+
+
+========================================================
+TESTE 5: 0^n 1^n, w = 001
+========================================================
+Mesma M do teste 4.
+
+Entrada:
+0100010010001001101010001000100110001010001010011000100100010010011000100010000100010110000100100000100010110000010100000101011000001001000001001011000001000101000100111001
+
+Esperado: REJEITA (para no q19) em 2413 passos
+
+
+========================================================
+TESTE 6: 0^n 1^n, w = 10
+========================================================
+Mesma M do teste 4.
+
+Entrada:
+010001001000100110101000100010011000101000101001100010010001001001100010001000010001011000010010000010001011000001010000010101100000100100000100101100000100010100010011110
+
+Esperado: REJEITA (para no q19) em 551 passos, fita 2 = 10
+
+
+========================================================
+TESTE 7 (opcional): loop
+========================================================
+M:
+  d(q1, branco) = (q1, branco, R)
+
+Entrada:
+01000101000100111
+
+Esperado: NAO PARA. A MTU entra em loop junto com M.
+O JFLAP fica rodando ou pergunta se quer continuar.
+Mostra que a MTU reconhece a linguagem, mas nao decide.
+
+
+Sugestao para a apresentacao: testes 1 (aceita) e 5 (rejeita).

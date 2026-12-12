@@ -1,21 +1,18 @@
-//! Interactive step-by-step and fast simulation controller (`Entity<SimulationController>`).
+//! Interactive step-by-step and fast simulation state driven by Rune's single-state model.
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
-use gpui_kit::{component::input::InputState, *};
 use halta::turing::{
-    ConfigId, ConfigStatus, Configuration, OwnedStepSimulator, RunResult, StateId, run_fast,
+    ConfigId, ConfigStatus, Configuration, OwnedStepSimulator, RunResult, SimulationConfig,
+    StateId, TuringMachine, run_fast,
 };
+use rune::TextEdit;
 
-use crate::state::document::{DocumentEvent, DocumentStore};
-
-/// Interactive controller driving [`OwnedStepSimulator`], auto-play timer,
-/// fast BFS runs, NDTM frontier actions, and trace inspection.
-pub struct SimulationController {
-    doc: Entity<DocumentStore>,
-    pub tape_inputs: Vec<Entity<InputState>>,
+/// Pure state driving [`OwnedStepSimulator`], auto-play pacing, fast BFS runs,
+/// NDTM frontier actions, and computation trace inspection.
+pub struct SimulationState {
+    pub tape_inputs: Vec<TextEdit>,
     pub session: Option<OwnedStepSimulator>,
     pub selected_config: Option<ConfigId>,
     pub inspected_trace_step: Option<usize>,
@@ -23,49 +20,16 @@ pub struct SimulationController {
     pub last_error: Option<String>,
     pub is_playing: bool,
     pub step_delay_ms: u64,
+    pub next_step_clock: f64,
+    pub steps_taken: usize,
     pub tape_scroll_offsets: Vec<isize>,
-    play_task: Option<Task<()>>,
-    _doc_sub: Subscription,
 }
 
-impl SimulationController {
-    pub fn new(doc: Entity<DocumentStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tape_count = doc.read(cx).model.machine.tape_count();
-        let tape_inputs = build_tape_inputs(tape_count, window, cx);
-        let _doc_sub = cx.subscribe_in(&doc, window, |this, _doc, event, window, cx| {
-            match event {
-                DocumentEvent::DocumentReplaced => {
-                    this.stop_play(cx);
-                    this.session = None;
-                    this.selected_config = None;
-                    this.inspected_trace_step = None;
-                    this.fast_result = None;
-                    this.last_error = None;
-                    let new_tapes = this.doc.read(cx).model.machine.tape_count();
-                    this.tape_inputs = build_tape_inputs(new_tapes, window, cx);
-                    this.tape_scroll_offsets = vec![0; new_tapes];
-                    cx.notify();
-                }
-                DocumentEvent::MachineChanged | DocumentEvent::ConfigChanged => {
-                    this.stop_play(cx);
-                    this.session = None;
-                    this.selected_config = None;
-                    this.inspected_trace_step = None;
-                    this.fast_result = None;
-                    this.last_error = None;
-                    let new_tapes = this.doc.read(cx).model.machine.tape_count();
-                    if this.tape_inputs.len() != new_tapes {
-                        this.tape_inputs = build_tape_inputs(new_tapes, window, cx);
-                        this.tape_scroll_offsets = vec![0; new_tapes];
-                    }
-                    cx.notify();
-                }
-            }
-        });
-
+impl SimulationState {
+    pub fn new(tape_count: usize) -> Self {
+        let count = tape_count.max(1);
         Self {
-            doc,
-            tape_inputs,
+            tape_inputs: (0..count).map(|_| TextEdit::new("")).collect(),
             session: None,
             selected_config: None,
             inspected_trace_step: None,
@@ -73,58 +37,63 @@ impl SimulationController {
             last_error: None,
             is_playing: false,
             step_delay_ms: 400,
-            tape_scroll_offsets: vec![0; tape_count],
-            play_task: None,
-            _doc_sub,
+            next_step_clock: 0.0,
+            steps_taken: 0,
+            tape_scroll_offsets: vec![0; count],
+        }
+    }
+
+    /// Resets active simulation state when a document is replaced or mutated.
+    pub fn on_document_replaced(&mut self, new_tape_count: usize) {
+        let count = new_tape_count.max(1);
+        self.is_playing = false;
+        self.session = None;
+        self.selected_config = None;
+        self.inspected_trace_step = None;
+        self.fast_result = None;
+        self.last_error = None;
+        self.tape_inputs = (0..count).map(|_| TextEdit::new("")).collect();
+        self.tape_scroll_offsets = vec![0; count];
+    }
+
+    /// Resets active simulation session while keeping tape inputs when topology changes.
+    pub fn on_machine_changed(&mut self, new_tape_count: usize) {
+        let count = new_tape_count.max(1);
+        self.is_playing = false;
+        self.session = None;
+        self.selected_config = None;
+        self.inspected_trace_step = None;
+        self.fast_result = None;
+        self.last_error = None;
+        if self.tape_inputs.len() != count {
+            self.tape_inputs = (0..count).map(|_| TextEdit::new("")).collect();
+            self.tape_scroll_offsets = vec![0; count];
+        }
+    }
+
+    /// Pre-populates tape input strings (useful for demos and headless scenes).
+    pub fn set_inputs(&mut self, values: &[&str]) {
+        for (idx, edit) in self.tape_inputs.iter_mut().enumerate() {
+            let text = values.get(idx).copied().unwrap_or("");
+            *edit = TextEdit::new(text);
         }
     }
 
     /// Reads the current input strings for all tapes.
-    pub fn current_inputs(&self, cx: &App) -> Vec<String> {
-        self.tape_inputs
-            .iter()
-            .map(|input| input.read(cx).value().to_string())
-            .collect()
+    pub fn current_inputs(&self) -> Vec<String> {
+        self.tape_inputs.iter().map(|e| e.text.clone()).collect()
     }
 
-    /// Populates the input fields (e.g., from Multiple Run "Depurar") and starts a fresh session.
-    pub fn load_inputs_and_start(
-        &mut self,
-        values: &[String],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let tape_count = self.doc.read(cx).model.machine.tape_count();
-        if self.tape_inputs.len() != tape_count {
-            self.tape_inputs = build_tape_inputs(tape_count, window, cx);
-            self.tape_scroll_offsets = vec![0; tape_count];
-        }
-        for (idx, input_entity) in self.tape_inputs.iter().enumerate() {
-            let text = values.get(idx).cloned().unwrap_or_default();
-            input_entity.update(cx, |state, cx| {
-                state.set_value(text, window, cx);
-            });
-        }
-        self.start_or_reset(cx);
-    }
-
-    /// Starts a new [`OwnedStepSimulator`] snapshot from the current machine and inputs.
-    pub fn start_or_reset(&mut self, cx: &mut Context<Self>) {
-        self.stop_play(cx);
+    /// Starts a new [`OwnedStepSimulator`] snapshot from `machine` and current inputs.
+    pub fn start_or_reset(&mut self, machine: &TuringMachine, sim_config: &SimulationConfig) {
+        self.is_playing = false;
         self.fast_result = None;
         self.inspected_trace_step = None;
+        self.steps_taken = 0;
         self.reset_tape_scrolls();
 
-        let inputs = self.current_inputs(cx);
-        let (machine, sim_config) = {
-            let store = self.doc.read(cx);
-            (
-                Arc::new(store.model.machine.clone()),
-                store.model.sim_config.clone(),
-            )
-        };
-
-        match OwnedStepSimulator::new(machine, &inputs, sim_config) {
+        let inputs = self.current_inputs();
+        match OwnedStepSimulator::new(Arc::new(machine.clone()), &inputs, sim_config.clone()) {
             Ok(sim) => {
                 self.selected_config = sim.frontier().first().map(|c| c.id);
                 self.session = Some(sim);
@@ -136,14 +105,14 @@ impl SimulationController {
                 self.last_error = Some(err.to_string());
             }
         }
-        cx.notify();
     }
 
     /// Executes a single step across all active frontier configurations.
     /// Automatically initializes the session if none is active yet.
-    pub fn step_once(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Returns `true` if the simulation can continue stepping.
+    pub fn step_once(&mut self, machine: &TuringMachine, sim_config: &SimulationConfig) -> bool {
         if self.session.is_none() {
-            self.start_or_reset(cx);
+            self.start_or_reset(machine, sim_config);
             return self.session.is_some();
         }
         self.inspected_trace_step = None;
@@ -158,35 +127,30 @@ impl SimulationController {
 
         match step_outcome {
             Ok((processed, active_count, has_accepted)) => {
+                if processed > 0 {
+                    self.steps_taken += 1;
+                }
                 self.last_error = None;
                 self.reconcile_selected_config();
                 self.reset_tape_scrolls();
-                let should_continue = processed > 0 && active_count > 0 && !has_accepted;
-                cx.notify();
-                should_continue
+                processed > 0 && active_count > 0 && !has_accepted
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
-                self.stop_play(cx);
-                cx.notify();
+                self.is_playing = false;
                 false
             }
         }
     }
 
     /// Runs `run_fast` (BFS) on the current inputs and populates the result & trace.
-    pub fn run_fast_now(&mut self, cx: &mut Context<Self>) {
-        self.stop_play(cx);
+    pub fn run_fast_now(&mut self, machine: &TuringMachine, sim_config: &SimulationConfig) {
+        self.is_playing = false;
         self.inspected_trace_step = None;
         self.reset_tape_scrolls();
 
-        let inputs = self.current_inputs(cx);
-        let (machine, sim_config) = {
-            let store = self.doc.read(cx);
-            (store.model.machine.clone(), store.model.sim_config.clone())
-        };
-
-        match run_fast(&machine, &inputs, &sim_config) {
+        let inputs = self.current_inputs();
+        match run_fast(machine, &inputs, sim_config) {
             Ok(result) => {
                 self.last_error = None;
                 self.session = None;
@@ -201,112 +165,73 @@ impl SimulationController {
                 self.last_error = Some(err.to_string());
             }
         }
-        cx.notify();
     }
 
-    /// Toggles automatic step-by-step playback using GPUI's async timer.
-    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+    /// Toggles automatic step-by-step playback using Rune's logical clock.
+    pub fn toggle_play(
+        &mut self,
+        machine: &TuringMachine,
+        sim_config: &SimulationConfig,
+        clock: f64,
+    ) {
         if self.is_playing {
-            self.stop_play(cx);
+            self.is_playing = false;
             return;
         }
         if self.session.is_none() {
-            self.start_or_reset(cx);
+            self.start_or_reset(machine, sim_config);
             if self.session.is_none() {
                 return;
             }
         }
         self.is_playing = true;
-        self.play_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let delay = match this.read_with(cx, |s, _| (s.is_playing, s.step_delay_ms)) {
-                    Ok((true, ms)) => ms,
-                    _ => break,
-                };
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-
-                let keep_going = this
-                    .update(cx, |s, cx| {
-                        if !s.is_playing {
-                            return false;
-                        }
-                        let cont = s.step_once(cx);
-                        if !cont {
-                            s.is_playing = false;
-                            s.play_task = None;
-                            cx.notify();
-                        }
-                        cont
-                    })
-                    .unwrap_or(false);
-
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
+        self.next_step_clock = clock + (self.step_delay_ms as f64 / 1000.0);
     }
 
-    pub fn stop_play(&mut self, cx: &mut Context<Self>) {
-        self.is_playing = false;
-        self.play_task = None;
-        cx.notify();
-    }
-
-    pub fn set_step_delay_ms(&mut self, ms: u64, cx: &mut Context<Self>) {
+    pub fn set_step_delay_ms(&mut self, ms: u64) {
         self.step_delay_ms = ms.clamp(40, 3000);
-        cx.notify();
     }
 
-    pub fn freeze(&mut self, id: ConfigId, cx: &mut Context<Self>) {
-        if let Some(sim) = self.session.as_mut()
-            && sim.freeze(id) {
-                cx.notify();
-            }
-    }
-
-    pub fn thaw(&mut self, id: ConfigId, cx: &mut Context<Self>) {
-        if let Some(sim) = self.session.as_mut()
-            && sim.thaw(id) {
-                cx.notify();
-            }
-    }
-
-    pub fn remove_config(&mut self, id: ConfigId, cx: &mut Context<Self>) {
-        if let Some(sim) = self.session.as_mut()
-            && sim.remove(id) {
-                self.reconcile_selected_config();
-                cx.notify();
-            }
-    }
-
-    pub fn select_config(&mut self, id: ConfigId, cx: &mut Context<Self>) {
-        self.selected_config = Some(id);
-        self.inspected_trace_step = None;
-        self.reset_tape_scrolls();
-        cx.notify();
-    }
-
-    pub fn inspect_trace_step(&mut self, step: Option<usize>, cx: &mut Context<Self>) {
-        self.inspected_trace_step = step;
-        self.reset_tape_scrolls();
-        cx.notify();
-    }
-
-    pub fn scroll_tape(&mut self, tape_idx: usize, delta: isize, cx: &mut Context<Self>) {
-        if let Some(offset) = self.tape_scroll_offsets.get_mut(tape_idx) {
-            *offset += delta;
-            cx.notify();
+    pub fn freeze(&mut self, id: ConfigId) {
+        if let Some(sim) = self.session.as_mut() {
+            sim.freeze(id);
         }
     }
 
-    pub fn center_tape(&mut self, tape_idx: usize, cx: &mut Context<Self>) {
+    pub fn thaw(&mut self, id: ConfigId) {
+        if let Some(sim) = self.session.as_mut() {
+            sim.thaw(id);
+        }
+    }
+
+    pub fn remove_config(&mut self, id: ConfigId) {
+        if let Some(sim) = self.session.as_mut()
+            && sim.remove(id)
+        {
+            self.reconcile_selected_config();
+        }
+    }
+
+    pub fn select_config(&mut self, id: ConfigId) {
+        self.selected_config = Some(id);
+        self.inspected_trace_step = None;
+        self.reset_tape_scrolls();
+    }
+
+    pub fn inspect_trace_step(&mut self, step: Option<usize>) {
+        self.inspected_trace_step = step;
+        self.reset_tape_scrolls();
+    }
+
+    pub fn scroll_tape(&mut self, tape_idx: usize, delta: isize) {
+        if let Some(offset) = self.tape_scroll_offsets.get_mut(tape_idx) {
+            *offset += delta;
+        }
+    }
+
+    pub fn center_tape(&mut self, tape_idx: usize) {
         if let Some(offset) = self.tape_scroll_offsets.get_mut(tape_idx) {
             *offset = 0;
-            cx.notify();
         }
     }
 
@@ -318,9 +243,10 @@ impl SimulationController {
     /// or the accepted fast-run trace.
     pub fn current_trace(&self) -> Vec<&Configuration> {
         if let Some(sim) = &self.session
-            && let Some(cfg_id) = self.selected_config {
-                return sim.trace(cfg_id).unwrap_or_default();
-            }
+            && let Some(cfg_id) = self.selected_config
+        {
+            return sim.trace(cfg_id).unwrap_or_default();
+        }
         if let Some(fast) = &self.fast_result {
             return fast.trace.iter().collect();
         }
@@ -337,9 +263,10 @@ impl SimulationController {
         }
         if let Some(sim) = &self.session {
             if let Some(id) = self.selected_config
-                && let Some(cfg) = sim.config(id) {
-                    return Some(cfg);
-                }
+                && let Some(cfg) = sim.config(id)
+            {
+                return Some(cfg);
+            }
             return sim.frontier().into_iter().next();
         }
         self.fast_result.as_ref().and_then(|r| r.trace.last())
@@ -371,9 +298,10 @@ impl SimulationController {
             }
         } else if let Some(fast) = &self.fast_result
             && let Some(last) = fast.trace.last()
-                && last.is_at_root() {
-                    map.insert(last.state, last.status);
-                }
+            && last.is_at_root()
+        {
+            map.insert(last.state, last.status);
+        }
         map
     }
 
@@ -393,23 +321,19 @@ impl SimulationController {
             self.selected_config = None;
             return;
         }
-        // Keep current selection if it is still on the frontier.
         if let Some(sel) = self.selected_config {
             if frontier.iter().any(|c| c.id == sel) {
                 return;
             }
-            // Follow direct child of previously selected config when stepping forward.
             if let Some(child) = frontier.iter().find(|c| c.parent == Some(sel)) {
                 self.selected_config = Some(child.id);
                 return;
             }
         }
-        // Prefer Accepted > Active > Frozen > Rejected.
-        let best = frontier
+        self.selected_config = frontier
             .iter()
             .max_by_key(|c| status_priority(c.status))
             .map(|c| c.id);
-        self.selected_config = best;
     }
 }
 
@@ -420,19 +344,4 @@ fn status_priority(status: ConfigStatus) -> u8 {
         ConfigStatus::Frozen => 2,
         ConfigStatus::Rejected => 1,
     }
-}
-
-fn build_tape_inputs(
-    tape_count: usize,
-    window: &mut Window,
-    cx: &mut App,
-) -> Vec<Entity<InputState>> {
-    (0..tape_count)
-        .map(|idx| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(format!("Entrada da fita {} (vazio = □)", idx + 1))
-            })
-        })
-        .collect()
 }
