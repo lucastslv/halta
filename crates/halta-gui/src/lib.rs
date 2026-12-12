@@ -100,6 +100,10 @@ fn scene_menu(s: &mut HaltaState) {
     s.open_menu = Some(crate::views::app::MenuId::File);
 }
 
+fn scene_about(s: &mut HaltaState) {
+    s.show_about_modal = true;
+}
+
 pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
     let spec = AppSpec::<HaltaState> {
         min_size: Some((860.0, 560.0)),
@@ -112,6 +116,7 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             ("config", scene_config),
             ("batch", scene_batch),
             ("menu", scene_menu),
+            ("about", scene_about),
         ],
         setup: Some(|s, waker| s.set_waker(waker)),
         poll: Some(poll),
@@ -129,6 +134,10 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_desktop() {
+    rune::set_app_id("halta");
+    if let Err(err) = rune::set_app_icon(crate::icons::LOGO_256_PNG) {
+        eprintln!("warning: failed to set app icon: {err}");
+    }
     let initial = load_initial_state_from_args();
     app_spec(initial).run();
 }
@@ -647,5 +656,12 @@ mod tests {
         rt.frame(9.0 / 60.0);
         assert_eq!(rt.state.inspector.tab, InspectorTab::Inspector);
         assert!(matches!(rt.state.canvas.selection, Selection::Transition(_)));
+    }
+
+    #[test]
+    fn embedded_halta_logo_decodes_and_sets_app_icon() {
+        assert!(crate::icons::halta_logo_small().is_some());
+        assert!(crate::icons::halta_logo_large().is_some());
+        assert!(rune::set_app_icon(crate::icons::LOGO_256_PNG).is_ok());
     }
 }

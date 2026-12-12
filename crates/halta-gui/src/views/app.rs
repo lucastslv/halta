@@ -892,20 +892,24 @@ fn render_title_menu_bar(state: &HaltaState, insets: ChromeInsets) -> El {
         format!("[{tapes} fitas]")
     };
 
-    let emblem = el()
+    let mut emblem = el()
         .key("titlebar-logo")
-        .size(20.0, 20.0)
+        .size(22.0, 22.0)
+        .padding(2.0)
         .center()
         .radius(2.0)
-        .fill(theme::titlebar_active_bg())
-        .border(1.0, theme::titlebar_highlight())
+        .fill(theme::chrome_light())
+        .border(1.0, theme::titlebar_border())
         .no_window_drag()
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut HaltaState| {
+        .on_press(|s: &mut HaltaState, tx: &mut Tx| {
             s.close_overlays();
             s.show_about_modal = true;
-        })
-        .child(icon(&icons::HALTA_MARK, 13.0).color(theme::titlebar_accent()));
+            tx.instant();
+        });
+    if let Some(px) = icons::halta_logo_small() {
+        emblem = emblem.child(el().w_full().h_full().pixels(px));
+    }
 
     let menus = row()
         .key("halta-menubar")
@@ -1037,9 +1041,9 @@ fn menu_trigger(
 
 fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) -> El {
     let left_base = if insets.leading > 0.0 {
-        insets.leading + 34.0
+        insets.leading + 36.0
     } else {
-        36.0
+        38.0
     };
     let x = match menu {
         MenuId::File => left_base,
@@ -1957,6 +1961,17 @@ fn render_shortcuts_modal() -> El {
 }
 
 fn render_about_modal() -> El {
+    let mut about_logo = el()
+        .size(48.0, 48.0)
+        .padding(4.0)
+        .center()
+        .radius(3.0)
+        .fill(theme::surface_white())
+        .border(1.0, theme::border_color());
+    if let Some(px) = icons::halta_logo_large() {
+        about_logo = about_logo.child(el().w_full().h_full().pixels(px));
+    }
+
     let body = col()
         .w_full()
         .gap(12.0)
@@ -1964,15 +1979,7 @@ fn render_about_modal() -> El {
             row()
                 .gap(12.0)
                 .center_y()
-                .child(
-                    el().size(44.0, 44.0)
-                        .center()
-                        .radius(3.0)
-                        .fill(theme::titlebar_bottom())
-                        .gradient(theme::titlebar_top(), theme::titlebar_bottom())
-                        .border(1.0, theme::titlebar_border())
-                        .child(icon(&icons::HALTA_MARK, 28.0).color(theme::titlebar_accent())),
-                )
+                .child(about_logo)
                 .child(
                     col()
                         .gap(2.0)

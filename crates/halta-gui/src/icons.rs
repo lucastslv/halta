@@ -1,14 +1,38 @@
-//! Crisp monochrome 16×16 vector icons for Halta's traditional desktop toolbar,
-//! title bar, and menus, rendered via Rune's native SVG icon pipeline.
+//! Crisp monochrome 16×16 vector icons for Halta's traditional desktop toolbar
+//! and embedded full-color Halta brand logo assets (`assets/logo-*.png`).
 
-use rune::Icon;
+use std::sync::OnceLock;
 
-/// Simplified monochrome Halta emblem (stylized 'h' + Turing read/write head) for title bar.
-pub const HALTA_MARK: Icon = Icon {
-    name: "halta-mark",
-    view: 16.0,
-    body: r#"<path fill="currentColor" d="M3.2 1.5h2.4l-2 11.4c-.2 1.1-.8 1.6-1.9 1.6H1.2l2-13z"/><path fill="currentColor" d="M4.8 7.4c1.2-.9 2.6-1.3 4.3-1.3 2.1 0 3.3 1.2 3 3.2l-.9 5.2H8.8l.8-4.7c.2-1-.2-1.5-1.3-1.5-1.1 0-2.1.5-3.1 1.4l-.4-2.3z"/><polygon fill="currentColor" points="10.2,1.5 14.8,1.5 12.5,5.3"/>"#,
-};
+use rune::{Icon, ImageLimits, Pixels, raster_rgba_cover};
+
+/// Embedded 64×64 PNG of the official Halta logo for compact UI badges.
+pub const LOGO_64_PNG: &[u8] = include_bytes!("../../../assets/logo-64.png");
+/// Embedded 256×256 PNG of the official Halta logo for OS window/dock/taskbar icons and dialogs.
+pub const LOGO_256_PNG: &[u8] = include_bytes!("../../../assets/logo-256.png");
+
+/// Returns cached decoded RGBA [`Pixels`] for the 64×64 Halta logo (titlebar emblem).
+pub fn halta_logo_small() -> Option<&'static Pixels> {
+    static CACHE: OnceLock<Option<Pixels>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            raster_rgba_cover(LOGO_64_PNG, 64, ImageLimits::default())
+                .ok()
+                .map(|rgba| Pixels::from_rgba(64, 64, rgba))
+        })
+        .as_ref()
+}
+
+/// Returns cached decoded RGBA [`Pixels`] for the 128×128 Halta logo (About dialog).
+pub fn halta_logo_large() -> Option<&'static Pixels> {
+    static CACHE: OnceLock<Option<Pixels>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            raster_rgba_cover(LOGO_256_PNG, 128, ImageLimits::default())
+                .ok()
+                .map(|rgba| Pixels::from_rgba(128, 128, rgba))
+        })
+        .as_ref()
+}
 
 pub const FILE_NEW: Icon = Icon {
     name: "file-new",
