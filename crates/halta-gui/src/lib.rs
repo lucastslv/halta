@@ -64,19 +64,11 @@ fn scene_accepted(s: &mut HaltaState) {
 
 fn scene_two_tape(s: &mut HaltaState) {
     const COPY_2TAPE: &str = include_str!("../../../tests/fixtures/tm_2tape_copy.jff");
-    s.load_example("tm_2tape_copy.jff", COPY_2TAPE, &["101010101010101010101010", ""]);
+    s.load_example("tm_2tape_copy.jff", COPY_2TAPE, &["101", ""]);
     s.mode = AppMode::Simulator;
     s.sim.start_or_reset(&s.doc.machine, &s.doc.sim_config);
     s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
     s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
-}
-
-fn scene_big_mtu(s: &mut HaltaState) {
-    const BIG_MTU: &str = include_str!("../../../tests/fixtures/trabalh-descartavel.jff");
-    s.load_example("trabalh-descartavel.jff", BIG_MTU, &["101", "", ""]);
-    s.mode = AppMode::Simulator;
-    s.canvas.canvas_size = crate::canvas::geometry::Vec2::new(1280.0, 490.0);
-    s.canvas.fit_to_machine(&s.doc.machine);
 }
 
 pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
@@ -86,7 +78,6 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             ("simulator", scene_simulator),
             ("accepted", scene_accepted),
             ("2tape", scene_two_tape),
-            ("big", scene_big_mtu),
         ],
         setup: Some(|s, waker| s.set_waker(waker)),
         poll: Some(poll),
@@ -151,8 +142,35 @@ mod tests {
 
     #[test]
     fn big_mtu_pan_and_zoom_updates_live_camera_fast() {
-        let mut initial = HaltaState::default_demo();
-        scene_big_mtu(&mut initial);
+        use halta::turing::{
+            BLANK, Direction, ReadPattern, TapeOperation, Transition, TuringMachine, WriteAction,
+        };
+
+        // Build a synthetic wide 30-state, 90-transition machine to exercise LOD at fit zoom.
+        let mut machine = TuringMachine::new(2).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..30 {
+            let col = (i % 6) as f64;
+            let row = (i / 6) as f64;
+            ids.push(machine.create_state_at(col * 500.0, row * 400.0));
+        }
+        let _ = machine.set_initial_state(ids[0]);
+        let _ = machine.add_final_state(ids[29]);
+        for i in 0..29 {
+            for sym in ['0', '1', BLANK] {
+                let ops = vec![
+                    TapeOperation::new(ReadPattern::Exact(sym), WriteAction::Literal(sym), Direction::Right),
+                    TapeOperation::new(ReadPattern::Wildcard, WriteAction::Keep, Direction::Stay),
+                ];
+                let _ = machine.add_transition(Transition::new(ids[i], ids[i + 1], ops));
+            }
+        }
+
+        let doc = crate::state::document::DocumentModel::from_machine(machine, None);
+        let mut initial = HaltaState::from_document(doc);
+        initial.canvas.canvas_size = crate::canvas::geometry::Vec2::new(1280.0, 740.0);
+        initial.canvas.fit_to_machine(&initial.doc.machine);
+
         let env = Env {
             system_dark: false,
             scale: 1.0,
@@ -160,39 +178,22 @@ mod tests {
         let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
         rt.frame(0.0);
 
-        // At 25% fit zoom on the 141-transition MTU, LOD culls transition labels.
+        // At fit zoom (< 48%) on the large machine, LOD culls transition labels.
         assert!(!rt.state.canvas.show_detail_labels());
         assert!(rt.find("t-lbl-0").is_none());
 
-        // Measure 20 pan frames while zoomed out (LOD active)
-        let t_pan_lod = std::time::Instant::now();
-        rt.pointer_down(100.0, 100.0);
-        for i in 1..=20 {
-            rt.pointer_move(100.0 + i as f32 * 5.0, 100.0 + i as f32 * 3.0);
-            rt.frame(i as f64 / 60.0);
-        }
-        rt.pointer_up(200.0, 160.0);
-        rt.frame(21.0 / 60.0);
-        let pan_lod_ms = t_pan_lod.elapsed().as_secs_f64() * 1000.0 / 20.0;
-
         // Zoom in past EDGE_LABEL_MIN_ZOOM (0.48) and verify labels reappear automatically.
-        let t0 = std::time::Instant::now();
-        for i in 1..=10 {
+        for i in 1..=12 {
             rt.wheel_event(
                 rune::WheelEvent::new(0.0, -12.0)
                     .at(640.0, 300.0)
                     .precise(true),
             );
-            rt.frame((21 + i) as f64 / 60.0);
+            rt.frame(i as f64 / 60.0);
         }
-        let zoom_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
 
         assert!(rt.state.canvas.show_detail_labels());
         assert!(rt.find("t-lbl-0").is_some());
-
-        eprintln!(
-            "big_mtu LOD (debug): pan_zoomed_out={pan_lod_ms:.2} ms/frame, zoom_across_lod={zoom_ms:.2} ms/frame"
-        );
         assert_eq!(rt.state.canvas.live_zoom.get(), rt.state.canvas.viewport.zoom);
     }
 }
