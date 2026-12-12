@@ -217,6 +217,7 @@ pub fn apply_config_limits(s: &mut HaltaState) {
         cfg.max_configurations = max_configs;
     });
     s.sim.on_machine_changed(s.doc.machine.tape_count());
+    s.batch.clear_results();
     s.inspector.error_msg = None;
     s.set_notice("Limites de simulação atualizados", false);
 }
@@ -879,6 +880,7 @@ fn render_config_tab(state: &HaltaState) -> El {
                 s.doc
                     .update_sim_config(|c| c.accept_by_final_state = !c.accept_by_final_state);
                 s.sim.on_machine_changed(s.doc.machine.tape_count());
+                s.batch.clear_results();
             },
         ))
         .child(config_toggle_row(
@@ -889,6 +891,7 @@ fn render_config_tab(state: &HaltaState) -> El {
                 s.doc
                     .update_sim_config(|c| c.accept_by_halting = !c.accept_by_halting);
                 s.sim.on_machine_changed(s.doc.machine.tape_count());
+                s.batch.clear_results();
             },
         ))
         .child(config_toggle_row(
@@ -898,6 +901,7 @@ fn render_config_tab(state: &HaltaState) -> El {
             |s: &mut HaltaState| {
                 s.doc.update_sim_config(|c| c.allow_stay = !c.allow_stay);
                 s.sim.on_machine_changed(s.doc.machine.tape_count());
+                s.batch.clear_results();
             },
         ))
         .child(config_toggle_row(
@@ -909,6 +913,7 @@ fn render_config_tab(state: &HaltaState) -> El {
                     c.allow_transitions_from_final_state = !c.allow_transitions_from_final_state;
                 });
                 s.sim.on_machine_changed(s.doc.machine.tape_count());
+                s.batch.clear_results();
             },
         ))
         .child(config_toggle_row(
@@ -919,6 +924,7 @@ fn render_config_tab(state: &HaltaState) -> El {
                 s.doc
                     .update_sim_config(|c| c.deduplicate_visited = !c.deduplicate_visited);
                 s.sim.on_machine_changed(s.doc.machine.tape_count());
+                s.batch.clear_results();
             },
         ))
         .child(config_toggle_row(
@@ -929,6 +935,7 @@ fn render_config_tab(state: &HaltaState) -> El {
                 s.doc
                     .update_sim_config(|c| c.negation_else_priority = !c.negation_else_priority);
                 s.sim.on_machine_changed(s.doc.machine.tape_count());
+                s.batch.clear_results();
             },
         ))
         .child(el().w_full().h(1.0).fill(theme::border_light()))

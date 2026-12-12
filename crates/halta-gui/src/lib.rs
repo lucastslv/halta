@@ -89,6 +89,12 @@ fn scene_config(s: &mut HaltaState) {
     s.inspector.tab = crate::views::inspector::InspectorTab::Config;
 }
 
+fn scene_batch(s: &mut HaltaState) {
+    s.mode = AppMode::MultipleRun;
+    s.batch.set_cases(1, &[&["ab"], &["aabb"], &["aab"], &["aaabbb"], &[""]]);
+    s.batch.run_all_sync(&s.doc.machine, &s.doc.sim_config);
+}
+
 pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
     let spec = AppSpec::<HaltaState> {
         min_size: Some((860.0, 560.0)),
@@ -99,6 +105,7 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             ("inspector", scene_inspector),
             ("analysis", scene_analysis),
             ("config", scene_config),
+            ("batch", scene_batch),
         ],
         setup: Some(|s, waker| s.set_waker(waker)),
         poll: Some(poll),
@@ -326,5 +333,72 @@ mod tests {
         rt.frame(10.0 / 60.0);
         assert_eq!(rt.state.inspector.tab, InspectorTab::Trace);
         assert!(rt.find("insp-trace-row-0").is_some());
+    }
+
+    #[test]
+    fn multiple_run_executes_batch_and_jumps_to_debugger() {
+        use halta::turing::RunOutcome;
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut initial = HaltaState::default_demo();
+        let imported = initial.batch.import_str(1, "ab\naabb\naab\n");
+        assert_eq!(imported, 3);
+
+        let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        // Switch to Multiple Run mode via toolbar button.
+        let (bx, by) = rt.find("mode-batch").unwrap();
+        rt.pointer_down(bx, by);
+        rt.pointer_up(bx, by);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.mode, AppMode::MultipleRun);
+        assert!(rt.find("halta-batch-dock").is_some());
+
+        // Click "Executar Todos".
+        let (rx, ry) = rt.find("batch-run-all").unwrap();
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.frame(2.0 / 60.0);
+
+        assert_eq!(
+            rt.state.batch.rows[0].result.as_ref().unwrap().result.outcome,
+            RunOutcome::Accepted
+        );
+        assert_eq!(
+            rt.state.batch.rows[1].result.as_ref().unwrap().result.outcome,
+            RunOutcome::Accepted
+        );
+        assert_eq!(
+            rt.state.batch.rows[2].result.as_ref().unwrap().result.outcome,
+            RunOutcome::Rejected
+        );
+        assert_eq!(rt.state.batch.summary_counts(), (2, 1, 0));
+
+        // Add a row, then remove it.
+        let (ax, ay) = rt.find("batch-add-row").unwrap();
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(3.0 / 60.0);
+        assert_eq!(rt.state.batch.rows.len(), 4);
+
+        let (dx, dy) = rt.find("batch-del-3").unwrap();
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(4.0 / 60.0);
+        assert_eq!(rt.state.batch.rows.len(), 3);
+
+        // Click "Depurar" on row 1 ("aabb") and verify jump into Simulator.
+        let (dbg_x, dbg_y) = rt.find("batch-debug-1").unwrap();
+        rt.pointer_down(dbg_x, dbg_y);
+        rt.pointer_up(dbg_x, dbg_y);
+        rt.frame(5.0 / 60.0);
+
+        assert_eq!(rt.state.mode, AppMode::Simulator);
+        assert_eq!(rt.state.sim.tape_inputs[0].text, "aabb");
+        assert!(rt.state.sim.session.is_some());
     }
 }

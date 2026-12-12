@@ -6,15 +6,18 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+use halta::turing::{BatchEntry, run_batch};
 use rune::{
     Cursor, El, FileDialogOptions, FileHandle, Key, KeyEvent, Tx, WakeKey, Waker, col, el, row,
     text,
 };
 
 use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view};
+use crate::state::batch::BatchState;
 use crate::state::document::DocumentModel;
 use crate::state::simulation::SimulationState;
 use crate::theme;
+use crate::views::batch_dock::batch_dock_view;
 use crate::views::inspector::{InspectorState, InspectorTab, inspector_panel_view};
 use crate::views::simulator_dock::simulator_dock_view;
 
@@ -30,6 +33,7 @@ const EXAMPLE_PATTERNS: &str = include_str!("../../../../tests/fixtures/tm_1tape
 pub enum AppMode {
     Editor,
     Simulator,
+    MultipleRun,
 }
 
 pub enum IoEvent {
@@ -41,12 +45,21 @@ pub enum IoEvent {
         name: String,
         result: Result<(), String>,
     },
+    BatchDone {
+        generation: u64,
+        outcome: Result<Vec<BatchEntry>, String>,
+    },
+    BatchImported {
+        name: String,
+        result: Result<String, String>,
+    },
 }
 
 /// Complete single-owner application state for Halta on Rune.
 pub struct HaltaState {
     pub doc: DocumentModel,
     pub sim: SimulationState,
+    pub batch: BatchState,
     pub canvas: CanvasState,
     pub inspector: InspectorState,
     pub mode: AppMode,
@@ -75,6 +88,7 @@ impl HaltaState {
         Self {
             doc,
             sim: SimulationState::new(tape_count),
+            batch: BatchState::new(tape_count),
             canvas,
             inspector,
             mode: AppMode::Editor,
@@ -117,6 +131,7 @@ impl HaltaState {
         let tapes = next.machine.tape_count();
         self.doc = next;
         self.sim.on_document_replaced(tapes);
+        self.batch.on_document_replaced(tapes);
         self.canvas.on_document_replaced();
         self.canvas.fit_to_machine(&self.doc.machine);
         self.inspector.sync_config_inputs(&self.doc);
@@ -127,6 +142,7 @@ impl HaltaState {
     pub fn on_machine_mutated(&mut self) {
         let tapes = self.doc.machine.tape_count();
         self.sim.on_machine_changed(tapes);
+        self.batch.on_machine_changed(tapes);
         self.canvas.reconcile_selection(&self.doc.machine);
         self.canvas.invalidate_geometry_cache();
         self.inspector
@@ -302,6 +318,111 @@ impl HaltaState {
             });
         }
     }
+
+    /// Executes all Multiple Run cases (on a background thread on desktop, synchronously on wasm32).
+    pub fn spawn_run_batch(&mut self) {
+        if self.batch.rows.is_empty() {
+            return;
+        }
+        let generation = self.batch.begin_run();
+        let cases = self.batch.all_cases();
+        let machine = self.doc.machine.clone();
+        let config = self.doc.sim_config.clone();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.waker.is_some() {
+                let tx = self.io_tx.clone();
+                let waker = self.waker.clone();
+                let _ = rune::task::spawn("halta-run-batch", move || {
+                    let outcome = run_batch(&machine, &cases, &config).map_err(|e| e.to_string());
+                    let _ = tx.send(IoEvent::BatchDone {
+                        generation,
+                        outcome,
+                    });
+                    if let Some(w) = waker {
+                        w();
+                    }
+                });
+                return;
+            }
+            // Headless runtime without a live waker executes synchronously so tests observe
+            // immediate results without spinning background threads.
+            let outcome = run_batch(&machine, &cases, &config).map_err(|e| e.to_string());
+            self.batch.finish_run(generation, outcome);
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let outcome = run_batch(&machine, &cases, &config).map_err(|e| e.to_string());
+            self.batch.finish_run(generation, outcome);
+        }
+    }
+
+    /// Opens a cross-platform file picker to import `.txt` / `.tsv` cases into Multiple Run.
+    pub fn trigger_import_batch(&mut self, tx: &mut Tx) {
+        let opts = FileDialogOptions {
+            title: "Importar casos de teste (.txt / .tsv)".to_string(),
+            filters: vec![(
+                "Texto / TSV (.txt, .tsv)".to_string(),
+                vec!["txt".to_string(), "tsv".to_string()],
+            )],
+            ..FileDialogOptions::default()
+        };
+        tx.pick_file(opts, |s: &mut HaltaState, res, _| match res {
+            Ok(Some(handle)) => s.spawn_read_batch_file(handle),
+            Ok(None) => {}
+            Err(err) => {
+                s.batch.last_error = Some(format!("Erro ao abrir diálogo: {err}"));
+            }
+        });
+    }
+
+    pub fn spawn_read_batch_file(&self, handle: FileHandle) {
+        let name = handle.name().to_string();
+        let tx = self.io_tx.clone();
+        let waker = self.waker.clone();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = rune::task::spawn("halta-read-batch", move || {
+                let result = handle
+                    .read_bytes()
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()));
+                let _ = tx.send(IoEvent::BatchImported { name, result });
+                if let Some(w) = waker {
+                    w();
+                }
+            });
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = handle
+                    .read()
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()));
+                let _ = tx.send(IoEvent::BatchImported { name, result });
+                if let Some(w) = waker {
+                    w();
+                }
+            });
+        }
+    }
+
+    /// Loads a Multiple Run row into the interactive step Simulator and starts a fresh session.
+    pub fn debug_batch_row(&mut self, idx: usize) {
+        let vals = self.batch.row_values(idx);
+        let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+        self.sim.set_inputs(&refs);
+        self.mode = AppMode::Simulator;
+        self.sim
+            .start_or_reset(&self.doc.machine, &self.doc.sim_config);
+        self.set_notice(format!("Depurando caso #{}", idx + 1), false);
+    }
 }
 
 /// Frame-start hook: drains async file I/O events and drives auto-play simulation steps.
@@ -332,6 +453,22 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
                 }
                 Err(err) => {
                     s.set_notice(format!("Erro ao salvar '{name}': {err}"), true);
+                }
+            },
+            IoEvent::BatchDone {
+                generation,
+                outcome,
+            } => {
+                s.batch.finish_run(generation, outcome);
+            }
+            IoEvent::BatchImported { name, result } => match result {
+                Ok(content) => {
+                    let tapes = s.doc.machine.tape_count();
+                    let count = s.batch.import_str(tapes, &content);
+                    s.set_notice(format!("Importados {count} caso(s) de {name}"), false);
+                }
+                Err(err) => {
+                    s.batch.last_error = Some(format!("Erro ao importar '{name}': {err}"));
                 }
             },
         }
@@ -484,8 +621,28 @@ pub fn view(state: &HaltaState, _cx: &mut rune::Cx<HaltaState>) -> El {
         .min_h(0.0)
         .child(top_row);
 
-    if state.mode == AppMode::Simulator {
-        workspace = workspace.child(simulator_dock_view(state));
+    match state.mode {
+        AppMode::Editor => {}
+        AppMode::Simulator => {
+            workspace = workspace
+                .child(
+                    el().key("halta-dock-sep")
+                        .w_full()
+                        .h(1.0)
+                        .fill(theme::border_color()),
+                )
+                .child(simulator_dock_view(state));
+        }
+        AppMode::MultipleRun => {
+            workspace = workspace
+                .child(
+                    el().key("halta-dock-sep")
+                        .w_full()
+                        .h(1.0)
+                        .fill(theme::border_color()),
+                )
+                .child(batch_dock_view(state));
+        }
     }
 
     let mut root = col()
@@ -641,6 +798,12 @@ fn render_toolbar(state: &HaltaState) -> El {
             "Simulador",
             state.mode == AppMode::Simulator,
             |s: &mut HaltaState, _| s.mode = AppMode::Simulator,
+        ))
+        .child(tb_btn(
+            "mode-batch",
+            "Multiple Run",
+            state.mode == AppMode::MultipleRun,
+            |s: &mut HaltaState, _| s.mode = AppMode::MultipleRun,
         ));
 
     row()
