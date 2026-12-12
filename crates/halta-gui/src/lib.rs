@@ -544,4 +544,36 @@ mod tests {
         rt.frame(10.0 / 60.0);
         assert_eq!(rt.state.open_menu, None);
     }
+
+    #[test]
+    fn pan_release_restores_default_cursor() {
+        use crate::canvas::view::Selection;
+        use rune::Cursor;
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut initial = HaltaState::default_demo();
+        let s0 = initial.doc.machine.states().next().unwrap().id;
+        initial.select_entity(Selection::State(s0));
+
+        let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        // Pan from an empty spot on the canvas while a state was previously selected.
+        let (x, y) = (120.0, 140.0);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.cursor(), Cursor::Default);
+
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 40.0, y + 25.0);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.cursor(), Cursor::Grabbing);
+
+        rt.pointer_up(x + 40.0, y + 25.0);
+        rt.frame(3.0 / 60.0);
+        assert_eq!(rt.cursor(), Cursor::Default);
+    }
 }

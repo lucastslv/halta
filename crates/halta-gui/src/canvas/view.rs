@@ -212,18 +212,11 @@ impl CanvasState {
     }
 
     pub fn cursor(&self) -> Cursor {
-        match (self.tool, self.drag) {
-            (_, DragState::Panning { .. })
-            | (
-                EditorTool::Select,
-                DragState::DraggingState { .. }
-                | DragState::DraggingNote { .. }
-                | DragState::DraggingControlPoint { .. },
-            ) => Cursor::Grabbing,
-            (EditorTool::AddState | EditorTool::AddTransition | EditorTool::AddNote, _) => {
+        match self.tool {
+            EditorTool::AddState | EditorTool::AddTransition | EditorTool::AddNote => {
                 Cursor::Crosshair
             }
-            _ => Cursor::Default,
+            EditorTool::Select | EditorTool::Delete => Cursor::Default,
         }
     }
 
@@ -744,6 +737,7 @@ fn handle_canvas_drag(s: &mut HaltaState, d: &mut Drag, tx: &mut Tx) {
             Phase::Down => {
                 let had_menu = s.canvas.context_menu.take().is_some();
                 s.canvas.drag = DragState::Panning { last_screen: local };
+                tx.set_cursor(Some(Cursor::Grabbing));
                 if !had_menu {
                     tx.live_only();
                 }
@@ -759,6 +753,7 @@ fn handle_canvas_drag(s: &mut HaltaState, d: &mut Drag, tx: &mut Tx) {
             }
             Phase::Up => {
                 s.canvas.drag = DragState::Idle;
+                tx.set_cursor(None);
                 tx.live_only();
             }
         }
@@ -875,6 +870,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                     id,
                     grab_offset: world.sub(pos),
                 };
+                tx.set_cursor(Some(Cursor::Grabbing));
                 tx.instant();
             } else if let Some(idx) = label_hit {
                 s.select_entity(Selection::Transition(idx));
@@ -895,11 +891,13 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                     index: idx,
                     grab_offset: world.sub(pos),
                 };
+                tx.set_cursor(Some(Cursor::Grabbing));
                 tx.instant();
             } else if let Some((from, to, first_idx)) = curve_hit {
                 s.select_entity(Selection::Transition(first_idx));
                 s.doc.begin_drag_snapshot();
                 s.canvas.drag = DragState::DraggingControlPoint { from, to };
+                tx.set_cursor(Some(Cursor::Grabbing));
                 tx.instant();
             } else {
                 let had_sel = s.canvas.selection != Selection::None;
@@ -907,6 +905,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                     s.select_entity(Selection::None);
                 }
                 s.canvas.drag = DragState::Panning { last_screen: local };
+                tx.set_cursor(Some(Cursor::Grabbing));
                 if !had_sel {
                     tx.live_only();
                 } else {
@@ -1011,6 +1010,7 @@ fn handle_primary_up(s: &mut HaltaState, world: Vec2, tx: &mut Tx) {
         }
     }
     s.canvas.drag = DragState::Idle;
+    tx.set_cursor(None);
 }
 
 fn create_default_transition(s: &mut HaltaState, from: StateId, to: StateId) {
