@@ -160,32 +160,39 @@ mod tests {
         let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
         rt.frame(0.0);
 
-        let t0 = std::time::Instant::now();
+        // At 25% fit zoom on the 141-transition MTU, LOD culls transition labels.
+        assert!(!rt.state.canvas.show_detail_labels());
+        assert!(rt.find("t-lbl-0").is_none());
+
+        // Measure 20 pan frames while zoomed out (LOD active)
+        let t_pan_lod = std::time::Instant::now();
+        rt.pointer_down(100.0, 100.0);
         for i in 1..=20 {
+            rt.pointer_move(100.0 + i as f32 * 5.0, 100.0 + i as f32 * 3.0);
+            rt.frame(i as f64 / 60.0);
+        }
+        rt.pointer_up(200.0, 160.0);
+        rt.frame(21.0 / 60.0);
+        let pan_lod_ms = t_pan_lod.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
+        // Zoom in past EDGE_LABEL_MIN_ZOOM (0.48) and verify labels reappear automatically.
+        let t0 = std::time::Instant::now();
+        for i in 1..=10 {
             rt.wheel_event(
                 rune::WheelEvent::new(0.0, -12.0)
                     .at(640.0, 300.0)
                     .precise(true),
             );
-            rt.frame(i as f64 / 60.0);
+            rt.frame((21 + i) as f64 / 60.0);
         }
-        let zoom_ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        let zoom_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
 
-        // Now measure 20 pan frames (middle/empty drag at fixed zoom)
-        let t1 = std::time::Instant::now();
-        rt.pointer_down(100.0, 100.0);
-        for i in 1..=20 {
-            rt.pointer_move(100.0 + i as f32 * 5.0, 100.0 + i as f32 * 3.0);
-            rt.frame((20 + i) as f64 / 60.0);
-        }
-        rt.pointer_up(200.0, 160.0);
-        rt.frame(41.0 / 60.0);
-        let pan_ms = t1.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        assert!(rt.state.canvas.show_detail_labels());
+        assert!(rt.find("t-lbl-0").is_some());
 
         eprintln!(
-            "big_mtu (31 states, 141 transitions, debug): zoom={zoom_ms:.2} ms/frame, pan={pan_ms:.2} ms/frame"
+            "big_mtu LOD (debug): pan_zoomed_out={pan_lod_ms:.2} ms/frame, zoom_across_lod={zoom_ms:.2} ms/frame"
         );
-        assert!(rt.state.canvas.viewport.zoom > 0.25);
         assert_eq!(rt.state.canvas.live_zoom.get(), rt.state.canvas.viewport.zoom);
     }
 }

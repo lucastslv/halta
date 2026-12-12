@@ -375,17 +375,17 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('=') | Key::Command('+') => {
             s.canvas.zoom_by(1.15);
-            tx.live_only();
+            s.canvas.apply_camera_tx(tx);
             return true;
         }
         Key::Command('-') => {
             s.canvas.zoom_by(1.0 / 1.15);
-            tx.live_only();
+            s.canvas.apply_camera_tx(tx);
             return true;
         }
         Key::Command('0') => {
             s.canvas.reset_zoom();
-            tx.live_only();
+            s.canvas.apply_camera_tx(tx);
             return true;
         }
         _ => {}
@@ -531,7 +531,7 @@ fn render_toolbar(state: &HaltaState) -> El {
         .center_y()
         .child(tb_btn("tb-zout", "−", false, |s: &mut HaltaState, tx| {
             s.canvas.zoom_by(1.0 / 1.15);
-            tx.live_only();
+            s.canvas.apply_camera_tx(tx);
         }))
         .child(
             el().key("tb-zpct")
@@ -546,7 +546,7 @@ fn render_toolbar(state: &HaltaState) -> El {
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut HaltaState, tx: &mut Tx| {
                     s.canvas.reset_zoom();
-                    tx.live_only();
+                    s.canvas.apply_camera_tx(tx);
                 })
                 .child(
                     text("100%")
@@ -558,11 +558,11 @@ fn render_toolbar(state: &HaltaState) -> El {
         )
         .child(tb_btn("tb-zin", "+", false, |s: &mut HaltaState, tx| {
             s.canvas.zoom_by(1.15);
-            tx.live_only();
+            s.canvas.apply_camera_tx(tx);
         }))
         .child(tb_btn("tb-fit", "Enquadrar", false, |s: &mut HaltaState, tx| {
             s.canvas.fit_to_machine(&s.doc.machine);
-            tx.live_only();
+            tx.instant();
         }))
         .child(tb_btn(
             "tb-analysis",
@@ -635,27 +635,52 @@ fn render_status_bar(state: &HaltaState) -> El {
     };
 
     let mut left = row()
+        .key("status-left")
         .gap(10.0)
         .center_y()
-        .child(text(name).font(theme::FONT_MONO_SMALL).color(theme::text_primary()))
+        .child(
+            text(name)
+                .key("status-name")
+                .font(theme::FONT_MONO_SMALL)
+                .color(theme::text_primary()),
+        )
         .child(
             text(format!(
                 "{states} estado(s) · {transitions} transição(ões) · {tapes} fita(s)"
             ))
+            .key("status-counts")
             .font(theme::FONT_SMALL)
             .color(theme::text_secondary()),
         )
         .child(
-            el().px(6.0)
+            el().key("status-valid")
+                .px(6.0)
                 .py(2.0)
                 .radius(4.0)
                 .fill(val_bg)
                 .child(text(val_text).font(theme::FONT_BADGE).color(val_fg)),
         );
 
+    if !state.canvas.show_detail_labels() {
+        left = left.child(
+            el().key("status-lod-pill")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(theme::subtle_bg())
+                .border(1.0, theme::border_color())
+                .child(
+                    text("Labels ocultos (zoom < 48%)")
+                        .font(theme::FONT_BADGE)
+                        .color(theme::text_secondary()),
+                ),
+        );
+    }
+
     if let Some((msg, is_err)) = &state.status_notice {
         left = left.child(
             text(msg.clone())
+                .key("status-notice")
                 .font(theme::FONT_SMALL)
                 .color(if *is_err {
                     theme::danger_fg()

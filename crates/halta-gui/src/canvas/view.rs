@@ -30,6 +30,10 @@ use crate::canvas::geometry::{
 use crate::theme;
 use crate::views::app::HaltaState;
 
+/// Zoom threshold below which non-selected/non-active transition labels and state subtitles
+/// are culled (LOD) to keep large multi-tape machines responsive when zoomed out.
+pub const EDGE_LABEL_MIN_ZOOM: f32 = 0.48;
+
 /// Active canvas interaction tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorTool {
@@ -96,6 +100,7 @@ pub struct CanvasState {
     pub context_menu: Option<ContextMenuState>,
     pub canvas_size: Vec2,
     pub needs_initial_fit: bool,
+    last_detail_labels: bool,
     cache: RefCell<GraphGeometryCache>,
 }
 
@@ -106,6 +111,7 @@ impl Default for CanvasState {
             live_pan: Live::new([viewport.offset.x, viewport.offset.y]),
             live_zoom: Live::new(viewport.zoom),
             live_zoom_label: LiveText::new(format_zoom_pct(viewport.zoom)),
+            last_detail_labels: viewport.zoom >= EDGE_LABEL_MIN_ZOOM,
             viewport,
             tool: EditorTool::Select,
             selection: Selection::None,
@@ -124,11 +130,30 @@ fn format_zoom_pct(zoom: f32) -> String {
 }
 
 impl CanvasState {
+    /// Whether detailed text labels (transition rules and state subtitles) should render at the
+    /// current zoom level.
+    pub fn show_detail_labels(&self) -> bool {
+        self.viewport.zoom >= EDGE_LABEL_MIN_ZOOM
+    }
+
     pub fn sync_live_camera(&self) {
         self.live_pan
             .set([self.viewport.offset.x, self.viewport.offset.y]);
         self.live_zoom.set(self.viewport.zoom);
         self.live_zoom_label.set(format_zoom_pct(self.viewport.zoom));
+    }
+
+    /// Pushes updated camera coordinates to live GPU bindings, triggering a single instant view
+    /// rebuild only when zoom crosses the LOD threshold (`EDGE_LABEL_MIN_ZOOM`).
+    pub fn apply_camera_tx(&mut self, tx: &mut Tx) {
+        self.sync_live_camera();
+        let detail_now = self.show_detail_labels();
+        if detail_now != self.last_detail_labels {
+            self.last_detail_labels = detail_now;
+            tx.instant();
+        } else {
+            tx.live_only();
+        }
     }
 
     pub fn invalidate_geometry_cache(&self) {
@@ -181,6 +206,7 @@ impl CanvasState {
         if self.canvas_size.x > 40.0 && self.canvas_size.y > 40.0 {
             self.viewport.fit_machine(machine, self.canvas_size);
             self.needs_initial_fit = false;
+            self.last_detail_labels = self.show_detail_labels();
             self.sync_live_camera();
         }
     }
@@ -363,7 +389,8 @@ pub fn graph_canvas_view(state: &HaltaState) -> El {
         world_children.push(note_box);
     }
 
-    // 4. Transition labels (in world space, scaled atomically with edges!)
+    // 4. Transition labels (LOD: culled below EDGE_LABEL_MIN_ZOOM except selected / active)
+    let show_detail = state.canvas.show_detail_labels();
     let selected_transition = match selection {
         Selection::Transition(idx) => Some(idx),
         _ => None,
@@ -375,6 +402,9 @@ pub fn graph_canvas_view(state: &HaltaState) -> El {
             for label in &group.labels {
                 let is_sel = selected_transition == Some(label.transition_index);
                 let is_act = sim_transition == Some(label.transition_index);
+                if !show_detail && !is_sel && !is_act {
+                    continue;
+                }
                 let bg = if is_act {
                     theme::label_active_bg()
                 } else if is_sel {
@@ -495,7 +525,9 @@ pub fn graph_canvas_view(state: &HaltaState) -> El {
         }
         world_children.push(circle);
 
-        if let Some(lbl) = st.label.as_deref().filter(|s| !s.trim().is_empty()) {
+        if show_detail
+            && let Some(lbl) = st.label.as_deref().filter(|s| !s.trim().is_empty())
+        {
             let lw = (lbl.chars().count() as f32 * 6.5 + 12.0).max(36.0);
             world_children.push(
                 el().key(format!("st-sub-{}", st.id))
@@ -697,8 +729,7 @@ fn handle_canvas_wheel(s: &mut HaltaState, ev: WheelEvent, tx: &mut Tx) -> bool 
     }
     let factor = if ev.dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
     s.canvas.viewport.zoom_at(Vec2::new(ev.x, ev.y), factor);
-    s.canvas.sync_live_camera();
-    tx.live_only();
+    s.canvas.apply_camera_tx(tx);
     true
 }
 
@@ -774,7 +805,11 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
             tx.instant();
         }
         EditorTool::Delete => {
-            let label_hit = hit_test_transition_label(world, &s.canvas.cache.borrow().groups);
+            let label_hit = if s.canvas.show_detail_labels() {
+                hit_test_transition_label(world, &s.canvas.cache.borrow().groups)
+            } else {
+                None
+            };
             if let Some(id) = hit_test_state(world, &s.doc.machine) {
                 s.doc.mutate(|m| {
                     let _ = m.remove_state(id);
@@ -814,10 +849,15 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
             tx.instant();
         }
         EditorTool::Select => {
+            let show_detail = s.canvas.show_detail_labels();
             let (label_hit, curve_hit) = {
                 let c = s.canvas.cache.borrow();
                 (
-                    hit_test_transition_label(world, &c.groups),
+                    if show_detail {
+                        hit_test_transition_label(world, &c.groups)
+                    } else {
+                        None
+                    },
                     hit_test_edge_curve(world, &c.groups, 10.0),
                 )
             };
@@ -995,7 +1035,11 @@ fn create_default_transition(s: &mut HaltaState, from: StateId, to: StateId) {
 fn open_context_menu(s: &mut HaltaState, local: Vec2) {
     let world = s.canvas.viewport.screen_to_world(local);
     s.canvas.ensure_groups(s.doc.version, &s.doc.machine);
-    let label_hit = hit_test_transition_label(world, &s.canvas.cache.borrow().groups);
+    let label_hit = if s.canvas.show_detail_labels() {
+        hit_test_transition_label(world, &s.canvas.cache.borrow().groups)
+    } else {
+        None
+    };
     let target = if let Some(id) = hit_test_state(world, &s.doc.machine) {
         s.canvas.selection = Selection::State(id);
         ContextTarget::State(id)
