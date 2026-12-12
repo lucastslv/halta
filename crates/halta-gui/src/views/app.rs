@@ -1,18 +1,19 @@
 //! Main Halta shell (`HaltaState` + `view` + `poll` + `on_key`):
-//! academic light JFLAP toolbar, interactive vector graph canvas, collapsible
-//! step-by-step simulator dock, cross-platform Open/Save/Drop `.jff`, built-in
-//! examples menu, New Machine modal, and status bar.
+//! traditional desktop Menu/Title Bar, compact beveled icon toolbar, interactive
+//! vector graph canvas inside a sunken frame, collapsible simulator & batch docks,
+//! cross-platform Open/Save/Drop `.jff`, classic desktop modals, and recessed status bar.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
 
 use halta::turing::{BatchEntry, run_batch};
 use rune::{
-    Cursor, Drag, El, FileDialogOptions, FileHandle, Key, KeyEvent, Phase, Tx, WakeKey, Waker,
-    col, el, row, text,
+    ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Icon, Key, KeyEvent, Phase,
+    Shadow, Tx, WakeKey, Waker, col, el, icon, row, text,
 };
 
 use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view};
+use crate::icons;
 use crate::state::batch::BatchState;
 use crate::state::document::DocumentModel;
 use crate::state::simulation::SimulationState;
@@ -22,6 +23,7 @@ use crate::views::inspector::{InspectorState, InspectorTab, inspector_panel_view
 use crate::views::simulator_dock::simulator_dock_view;
 
 pub const PLAY_WAKE_KEY: WakeKey = WakeKey::new(1);
+pub const TITLEBAR_HEIGHT: f32 = 32.0;
 
 const EXAMPLE_ANBN: &str = include_str!("../../../../tests/fixtures/tm_1tape_anbn.jff");
 const EXAMPLE_2TAPE_COPY: &str = include_str!("../../../../tests/fixtures/tm_2tape_copy.jff");
@@ -34,6 +36,35 @@ pub enum AppMode {
     Editor,
     Simulator,
     MultipleRun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuId {
+    File,
+    Edit,
+    Simulate,
+    View,
+    Help,
+}
+
+impl MenuId {
+    pub const ALL: [MenuId; 5] = [
+        MenuId::File,
+        MenuId::Edit,
+        MenuId::Simulate,
+        MenuId::View,
+        MenuId::Help,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 }
 
 pub enum IoEvent {
@@ -70,8 +101,10 @@ pub struct HaltaState {
     pub inspector_width: f32,
     pub dock_height: f32,
     pub show_analysis_overlays: bool,
+    pub open_menu: Option<MenuId>,
     pub show_new_modal: bool,
-    pub show_examples_menu: bool,
+    pub show_shortcuts_modal: bool,
+    pub show_about_modal: bool,
     pub new_tape_count: usize,
     pub status_notice: Option<(String, bool)>,
     waker: Option<Waker>,
@@ -84,7 +117,7 @@ impl HaltaState {
         let tape_count = doc.machine.tape_count();
         let (io_tx, io_rx) = mpsc::channel();
         let mut canvas = CanvasState::default();
-        canvas.canvas_size = crate::canvas::geometry::Vec2::new(960.0, 740.0);
+        canvas.canvas_size = crate::canvas::geometry::Vec2::new(960.0, 720.0);
         canvas.fit_to_machine(&doc.machine);
         canvas.needs_initial_fit = true;
         let inspector = InspectorState::new(&doc);
@@ -100,8 +133,10 @@ impl HaltaState {
             inspector_width: 310.0,
             dock_height: 250.0,
             show_analysis_overlays: true,
+            open_menu: None,
             show_new_modal: false,
-            show_examples_menu: false,
+            show_shortcuts_modal: false,
+            show_about_modal: false,
             new_tape_count: 1,
             status_notice: None,
             waker: None,
@@ -138,6 +173,14 @@ impl HaltaState {
 
     pub fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
         self.status_notice = Some((msg.into(), is_error));
+    }
+
+    pub fn close_overlays(&mut self) {
+        self.open_menu = None;
+        self.show_new_modal = false;
+        self.show_shortcuts_modal = false;
+        self.show_about_modal = false;
+        self.canvas.context_menu = None;
     }
 
     pub fn replace_document(&mut self, next: DocumentModel) {
@@ -187,7 +230,7 @@ impl HaltaState {
     }
 
     pub fn load_example(&mut self, filename: &str, xml: &str, sample_inputs: &[&str]) {
-        self.show_examples_menu = false;
+        self.open_menu = None;
         match DocumentModel::from_xml_str(xml, Some(PathBuf::from(filename))) {
             Ok(model) => {
                 self.replace_document(model);
@@ -202,6 +245,7 @@ impl HaltaState {
 
     pub fn create_new_machine(&mut self, tape_count: usize) {
         self.show_new_modal = false;
+        self.open_menu = None;
         self.replace_document(DocumentModel::new_empty(tape_count));
         self.set_notice(
             format!("Nova Máquina de Turing ({tape_count} fita(s))"),
@@ -237,6 +281,7 @@ impl HaltaState {
     }
 
     pub fn open_file_dialog(&mut self, tx: &mut Tx) {
+        self.open_menu = None;
         let opts = FileDialogOptions {
             title: "Abrir Máquina de Turing (.jff)".to_string(),
             filters: vec![("JFLAP (.jff)".to_string(), vec!["jff".to_string(), "xml".to_string()])],
@@ -252,6 +297,7 @@ impl HaltaState {
     /// Saves directly to the current on-disk path on desktop when known;
     /// otherwise (new document, built-in example, or web) opens Save As.
     pub fn save_document(&mut self, tx: &mut Tx) {
+        self.open_menu = None;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.saved_disk_path.clone() {
             let xml = match self.doc.to_xml_string() {
@@ -283,6 +329,7 @@ impl HaltaState {
     }
 
     pub fn save_as_file_dialog(&mut self, tx: &mut Tx) {
+        self.open_menu = None;
         let suggested = self
             .doc
             .file_path
@@ -425,8 +472,6 @@ impl HaltaState {
                 });
                 return;
             }
-            // Headless runtime without a live waker executes synchronously so tests observe
-            // immediate results without spinning background threads.
             let outcome = run_batch(&machine, &cases, &config).map_err(|e| e.to_string());
             self.batch.finish_run(generation, outcome);
         }
@@ -591,18 +636,38 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
 pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Escape => {
-            if s.show_new_modal || s.show_examples_menu || s.canvas.context_menu.is_some() {
-                s.show_new_modal = false;
-                s.show_examples_menu = false;
-                s.canvas.context_menu = None;
+            if s.show_new_modal
+                || s.show_shortcuts_modal
+                || s.show_about_modal
+                || s.open_menu.is_some()
+                || s.canvas.context_menu.is_some()
+            {
+                s.close_overlays();
                 return true;
             }
             s.canvas.pending_transition_from = None;
             return false;
         }
+        Key::Right if s.open_menu.is_some() => {
+            if let Some(m) = s.open_menu {
+                s.open_menu = Some(m.next());
+            }
+            return true;
+        }
+        Key::Left if s.open_menu.is_some() => {
+            if let Some(m) = s.open_menu {
+                s.open_menu = Some(m.prev());
+            }
+            return true;
+        }
         Key::Function(10) => {
+            s.open_menu = None;
             s.mode = AppMode::Simulator;
             s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
+            return true;
+        }
+        Key::Command('q') => {
+            tx.close_window();
             return true;
         }
         Key::Command('z') if ev.mods.shift => {
@@ -624,6 +689,7 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         Key::Command('n') => {
+            s.close_overlays();
             s.show_new_modal = true;
             return true;
         }
@@ -692,19 +758,41 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Root Rune view for Halta.
-pub fn view(state: &HaltaState, _cx: &mut rune::Cx<HaltaState>) -> El {
+pub fn view(state: &HaltaState, cx: &mut rune::Cx<HaltaState>) -> El {
+    cx.caption_color(theme::titlebar_fg());
+    let insets = cx.chrome_insets();
+
+    // Sunken classic desktop viewport housing the vector graph canvas
+    let canvas_frame = el()
+        .key("halta-canvas-slot")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .padding(3.0)
+        .fill(theme::chrome_bg())
+        .child(
+            el().key("halta-canvas-bevel")
+                .w_full()
+                .h_full()
+                .fill(theme::canvas_bg())
+                .border(1.0, theme::border_color())
+                .box_shadow(Shadow {
+                    x: 1.0,
+                    y: 1.0,
+                    blur: 0.0,
+                    spread: 0.0,
+                    color: rune::Color::srgba(0x00000018),
+                    inset: true,
+                })
+                .child(graph_canvas_view(state)),
+        );
+
     let mut top_row = row()
         .key("halta-top-row")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(
-            el().key("halta-canvas-slot")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(graph_canvas_view(state)),
-        );
+        .child(canvas_frame);
 
     if state.show_inspector {
         top_row = top_row
@@ -733,204 +821,835 @@ pub fn view(state: &HaltaState, _cx: &mut rune::Cx<HaltaState>) -> El {
         }
     }
 
+    let body_area = col()
+        .key("halta-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(render_toolbar(state))
+        .child(theme::h_groove())
+        .child(workspace)
+        .child(theme::h_groove())
+        .child(render_status_bar(state));
+
     let mut root = col()
         .key("halta-root")
         .w_full()
         .h_full()
-        .fill(theme::canvas_bg())
+        .fill(theme::chrome_bg())
         .accepts_extensions(&["jff", "xml"])
         .on_drop_file_handles(|s: &mut HaltaState, handles, _| {
             if let Some(first) = handles.first() {
                 s.spawn_read_jff(first.clone());
             }
         })
-        .child(render_toolbar(state))
-        .child(el().w_full().h(1.0).fill(theme::border_color()))
-        .child(workspace)
-        .child(el().w_full().h(1.0).fill(theme::border_color()))
-        .child(render_status_bar(state));
+        .child(render_title_menu_bar(state, insets))
+        .child(el().w_full().h(1.0).fill(theme::titlebar_border()))
+        .child(body_area);
 
-    if state.show_examples_menu {
-        root = root.child(render_examples_menu());
+    if let Some(menu) = state.open_menu {
+        root = root.child(render_menu_dropdown(state, menu, insets));
     }
 
     if state.show_new_modal {
         root = root.child(render_new_machine_modal(state));
     }
 
+    if state.show_shortcuts_modal {
+        root = root.child(render_shortcuts_modal());
+    }
+
+    if state.show_about_modal {
+        root = root.child(render_about_modal());
+    }
+
     root
 }
+
+// ---------------------------------------------------------------------------
+// Top Classic Desktop Menu / Title Bar
+// ---------------------------------------------------------------------------
+
+fn render_title_menu_bar(state: &HaltaState, insets: ChromeInsets) -> El {
+    let doc_name = state.doc.display_name();
+    let tapes = state.doc.machine.tape_count();
+    let tape_tag = if tapes == 1 {
+        "[1 fita]".to_string()
+    } else {
+        format!("[{tapes} fitas]")
+    };
+
+    let emblem = el()
+        .key("titlebar-logo")
+        .size(20.0, 20.0)
+        .center()
+        .radius(2.0)
+        .fill(theme::titlebar_active_bg())
+        .border(1.0, theme::titlebar_highlight())
+        .no_window_drag()
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut HaltaState| {
+            s.close_overlays();
+            s.show_about_modal = true;
+        })
+        .child(icon(&icons::HALTA_MARK, 13.0).color(theme::titlebar_accent()));
+
+    let menus = row()
+        .key("halta-menubar")
+        .role("menubar")
+        .label("Barra de menus")
+        .gap(2.0)
+        .center_y()
+        .no_window_drag()
+        .child(menu_trigger("menu-file", "Arquivo", MenuId::File, state.open_menu))
+        .child(menu_trigger("menu-edit", "Editar", MenuId::Edit, state.open_menu))
+        .child(menu_trigger("menu-sim", "Simular", MenuId::Simulate, state.open_menu))
+        .child(menu_trigger("menu-view", "Exibir", MenuId::View, state.open_menu))
+        .child(menu_trigger("menu-help", "Ajuda", MenuId::Help, state.open_menu));
+
+    let left_pad = if insets.leading > 0.0 {
+        insets.leading + 6.0
+    } else {
+        8.0
+    };
+    let right_pad = if insets.trailing > 0.0 {
+        insets.trailing + 8.0
+    } else {
+        10.0
+    };
+
+    let mut title_drag_area = row()
+        .key("titlebar-drag-title")
+        .grow(1.0)
+        .h_full()
+        .min_w(40.0)
+        .px(12.0)
+        .gap(6.0)
+        .center()
+        .child(
+            text(format!("{doc_name} — Halta"))
+                .key("titlebar-doc-title")
+                .font(theme::FONT_TITLEBAR)
+                .color(theme::titlebar_fg())
+                .truncate(),
+        )
+        .child(
+            text(tape_tag)
+                .font(theme::FONT_MONO_SMALL)
+                .color(theme::titlebar_muted()),
+        );
+
+    if state.open_menu.is_some() {
+        title_drag_area = title_drag_area.on_press(|s: &mut HaltaState| {
+            s.open_menu = None;
+        });
+    }
+
+    let mode_tag = match state.mode {
+        AppMode::Editor => "EDITOR",
+        AppMode::Simulator => "SIMULADOR",
+        AppMode::MultipleRun => "LOTE",
+    };
+
+    let right_info = el()
+        .key("titlebar-mode-pill")
+        .px(6.0)
+        .py(2.0)
+        .radius(2.0)
+        .fill(theme::titlebar_active_bg())
+        .border(1.0, theme::titlebar_highlight())
+        .child(
+            text(mode_tag)
+                .font(theme::FONT_BADGE)
+                .color(theme::titlebar_muted()),
+        );
+
+    row()
+        .key("halta-titlebar")
+        .w_full()
+        .h(TITLEBAR_HEIGHT)
+        .pl(left_pad)
+        .pr(right_pad)
+        .gap(8.0)
+        .center_y()
+        .fill(theme::titlebar_bottom())
+        .gradient(theme::titlebar_top(), theme::titlebar_bottom())
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::titlebar_highlight())
+        .window_drag()
+        .child(emblem)
+        .child(menus)
+        .child(title_drag_area)
+        .child(right_info)
+}
+
+fn menu_trigger(
+    key: &'static str,
+    label: &'static str,
+    id: MenuId,
+    open: Option<MenuId>,
+) -> El {
+    let is_open = open == Some(id);
+    let mut item = el()
+        .key(key)
+        .role("menuitem")
+        .h(23.0)
+        .px(8.0)
+        .center()
+        .radius(2.0)
+        .no_window_drag()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut HaltaState| {
+            s.canvas.context_menu = None;
+            s.open_menu = if s.open_menu == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+        })
+        .on_hover(move |s: &mut HaltaState| {
+            if s.open_menu.is_some() && s.open_menu != Some(id) {
+                s.open_menu = Some(id);
+            }
+        })
+        .child(
+            text(label)
+                .font(theme::FONT_MENU)
+                .color(theme::titlebar_fg()),
+        );
+
+    if is_open {
+        item = item
+            .fill(theme::titlebar_active_bg())
+            .border(1.0, theme::titlebar_highlight())
+            .box_shadow(Shadow {
+                x: 1.0,
+                y: 1.0,
+                blur: 0.0,
+                spread: 0.0,
+                color: rune::Color::srgba(0x00000040),
+                inset: true,
+            });
+    } else {
+        item = item.hover(theme::titlebar_hover_bg());
+    }
+    item
+}
+
+fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) -> El {
+    let left_base = if insets.leading > 0.0 {
+        insets.leading + 34.0
+    } else {
+        36.0
+    };
+    let x = match menu {
+        MenuId::File => left_base,
+        MenuId::Edit => left_base + 60.0,
+        MenuId::Simulate => left_base + 112.0,
+        MenuId::View => left_base + 172.0,
+        MenuId::Help => left_base + 221.0,
+    };
+
+    let width = match menu {
+        MenuId::File => 256.0,
+        MenuId::Edit => 244.0,
+        MenuId::Simulate => 248.0,
+        MenuId::View => 238.0,
+        MenuId::Help => 224.0,
+    };
+
+    let mut popup = theme::menu_popup(
+        col()
+            .key("halta-menu-dropdown")
+            .role("menu")
+            .absolute(x, TITLEBAR_HEIGHT)
+            .w(width)
+            .padding(3.0)
+            .gap(1.0),
+    )
+    .modal(true, |s: &mut HaltaState| s.open_menu = None)
+    .modal_scope("halta-body");
+
+    match menu {
+        MenuId::File => {
+            popup = popup
+                .child(menu_action("mi-new", None, "Nova Máquina...", "Ctrl+N", true, |s, _| {
+                    s.open_menu = None;
+                    s.show_new_modal = true;
+                }))
+                .child(menu_action("mi-open", None, "Abrir (.jff)...", "Ctrl+O", true, |s, tx| {
+                    s.open_file_dialog(tx);
+                }))
+                .child(menu_sep())
+                .child(menu_action("mi-save", None, "Salvar", "Ctrl+S", true, |s, tx| {
+                    s.save_document(tx);
+                }))
+                .child(menu_action("mi-save-as", None, "Salvar Como...", "Ctrl+Shift+S", true, |s, tx| {
+                    s.save_as_file_dialog(tx);
+                }))
+                .child(menu_sep())
+                .child(menu_header("EXEMPLOS INTEGRADOS"))
+                .child(menu_action("ex-anbn", None, "aⁿbⁿ (1 fita)", "", true, |s, _| {
+                    s.load_example("tm_1tape_anbn.jff", EXAMPLE_ANBN, &["aabb"]);
+                }))
+                .child(menu_action("ex-2tape", None, "Cópia (2 fitas)", "", true, |s, _| {
+                    s.load_example("tm_2tape_copy.jff", EXAMPLE_2TAPE_COPY, &["101", ""]);
+                }))
+                .child(menu_action("ex-3tape", None, "Soma unária (3 fitas)", "", true, |s, _| {
+                    s.load_example("tm_3tape_add.jff", EXAMPLE_3TAPE_ADD, &["11", "111", ""]);
+                }))
+                .child(menu_action("ex-ndtm", None, "Não-determinística (NDTM)", "", true, |s, _| {
+                    s.load_example("tm_1tape_ndtm.jff", EXAMPLE_NDTM, &["ab"]);
+                }))
+                .child(menu_action("ex-pat", None, "Padrões e variáveis", "", true, |s, _| {
+                    s.load_example("tm_1tape_patterns.jff", EXAMPLE_PATTERNS, &["ab"]);
+                }))
+                .child(menu_sep())
+                .child(menu_action("mi-quit", None, "Sair", "Ctrl+Q", true, |s, tx| {
+                    s.open_menu = None;
+                    tx.close_window();
+                }));
+        }
+        MenuId::Edit => {
+            let tool = state.canvas.tool;
+            let has_sel = state.canvas.selection != Selection::None;
+            popup = popup
+                .child(menu_action(
+                    "mi-undo",
+                    None,
+                    "Desfazer",
+                    "Ctrl+Z",
+                    state.doc.can_undo(),
+                    |s, _| {
+                        s.open_menu = None;
+                        if s.doc.undo() {
+                            s.on_machine_mutated();
+                        }
+                    },
+                ))
+                .child(menu_action(
+                    "mi-redo",
+                    None,
+                    "Refazer",
+                    "Ctrl+Y",
+                    state.doc.can_redo(),
+                    |s, _| {
+                        s.open_menu = None;
+                        if s.doc.redo() {
+                            s.on_machine_mutated();
+                        }
+                    },
+                ))
+                .child(menu_sep())
+                .child(menu_header("FERRAMENTAS"))
+                .child(menu_action(
+                    "mi-tool-select",
+                    (tool == EditorTool::Select).then_some("●"),
+                    "Selecionar / Mover",
+                    "V",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.canvas.set_tool(EditorTool::Select);
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tool-state",
+                    (tool == EditorTool::AddState).then_some("●"),
+                    "Adicionar Estado",
+                    "S",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.canvas.set_tool(EditorTool::AddState);
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tool-trans",
+                    (tool == EditorTool::AddTransition).then_some("●"),
+                    "Adicionar Transição",
+                    "T",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.canvas.set_tool(EditorTool::AddTransition);
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tool-note",
+                    (tool == EditorTool::AddNote).then_some("●"),
+                    "Adicionar Nota",
+                    "N",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.canvas.set_tool(EditorTool::AddNote);
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tool-del",
+                    (tool == EditorTool::Delete).then_some("●"),
+                    "Ferramenta Apagar",
+                    "D",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.canvas.set_tool(EditorTool::Delete);
+                    },
+                ))
+                .child(menu_sep())
+                .child(menu_action(
+                    "mi-del-sel",
+                    None,
+                    "Apagar Seleção",
+                    "Del",
+                    has_sel,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.delete_selected();
+                    },
+                ));
+        }
+        MenuId::Simulate => {
+            popup = popup
+                .child(menu_header("MODO DE TRABALHO"))
+                .child(menu_action(
+                    "mi-mode-editor",
+                    (state.mode == AppMode::Editor).then_some("●"),
+                    "Editor de Grafo",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.mode = AppMode::Editor;
+                    },
+                ))
+                .child(menu_action(
+                    "mi-mode-sim",
+                    (state.mode == AppMode::Simulator).then_some("●"),
+                    "Simulador Passo a Passo",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.mode = AppMode::Simulator;
+                    },
+                ))
+                .child(menu_action(
+                    "mi-mode-batch",
+                    (state.mode == AppMode::MultipleRun).then_some("●"),
+                    "Multiple Run (Lote)",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.mode = AppMode::MultipleRun;
+                    },
+                ))
+                .child(menu_sep())
+                .child(menu_action("mi-sim-reset", None, "Iniciar / Resetar", "", true, |s, _| {
+                    s.open_menu = None;
+                    s.mode = AppMode::Simulator;
+                    s.sim.start_or_reset(&s.doc.machine, &s.doc.sim_config);
+                }))
+                .child(menu_action("mi-sim-step", None, "Avançar Passo", "F10", true, |s, _| {
+                    s.open_menu = None;
+                    s.mode = AppMode::Simulator;
+                    s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
+                }))
+                .child(menu_action(
+                    "mi-sim-play",
+                    None,
+                    if state.sim.is_playing { "Pausar Execução" } else { "Executar (Play)" },
+                    "",
+                    true,
+                    |s, tx| {
+                        s.open_menu = None;
+                        s.mode = AppMode::Simulator;
+                        s.sim
+                            .toggle_play(&s.doc.machine, &s.doc.sim_config, tx.clock());
+                        if s.sim.is_playing {
+                            tx.wake_at_key(PLAY_WAKE_KEY, s.sim.next_step_clock);
+                        } else {
+                            tx.cancel_wake(PLAY_WAKE_KEY);
+                        }
+                    },
+                ))
+                .child(menu_action("mi-sim-fast", None, "Fast Run", "", true, |s, _| {
+                    s.open_menu = None;
+                    s.mode = AppMode::Simulator;
+                    s.sim.run_fast_now(&s.doc.machine, &s.doc.sim_config);
+                }))
+                .child(menu_sep())
+                .child(menu_action("mi-sim-cfg", None, "Configurações de Simulação...", "", true, |s, _| {
+                    s.open_menu = None;
+                    s.show_inspector = true;
+                    s.inspector.tab = InspectorTab::Config;
+                    s.inspector.sync_config_inputs(&s.doc);
+                }));
+        }
+        MenuId::View => {
+            let tab = state.inspector.tab;
+            popup = popup
+                .child(menu_action("mi-zin", None, "Aumentar Zoom", "Ctrl++", true, |s, tx| {
+                    s.open_menu = None;
+                    s.canvas.zoom_by(1.15);
+                    s.canvas.apply_camera_tx(tx);
+                }))
+                .child(menu_action("mi-zout", None, "Diminuir Zoom", "Ctrl+-", true, |s, tx| {
+                    s.open_menu = None;
+                    s.canvas.zoom_by(1.0 / 1.15);
+                    s.canvas.apply_camera_tx(tx);
+                }))
+                .child(menu_action("mi-zreset", None, "Zoom 100%", "Ctrl+0", true, |s, tx| {
+                    s.open_menu = None;
+                    s.canvas.reset_zoom();
+                    s.canvas.apply_camera_tx(tx);
+                }))
+                .child(menu_action("mi-fit", None, "Enquadrar Grafo", "", true, |s, tx| {
+                    s.open_menu = None;
+                    s.canvas.fit_to_machine(&s.doc.machine);
+                    tx.instant();
+                }))
+                .child(menu_sep())
+                .child(menu_action(
+                    "mi-tog-insp",
+                    state.show_inspector.then_some("✓"),
+                    "Painel Inspetor",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.show_inspector = !s.show_inspector;
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tog-ana",
+                    state.show_analysis_overlays.then_some("✓"),
+                    "Overlays de Análise",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.show_analysis_overlays = !s.show_analysis_overlays;
+                    },
+                ))
+                .child(menu_sep())
+                .child(menu_header("ABAS DO PAINEL"))
+                .child(menu_action(
+                    "mi-tab-insp",
+                    (state.show_inspector && tab == InspectorTab::Inspector).then_some("●"),
+                    "Inspetor",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.show_inspector = true;
+                        s.inspector.tab = InspectorTab::Inspector;
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tab-ana",
+                    (state.show_inspector && tab == InspectorTab::Analysis).then_some("●"),
+                    "Análise Estática",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.show_inspector = true;
+                        s.inspector.tab = InspectorTab::Analysis;
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tab-cfg",
+                    (state.show_inspector && tab == InspectorTab::Config).then_some("●"),
+                    "Configuração",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.show_inspector = true;
+                        s.inspector.tab = InspectorTab::Config;
+                        s.inspector.sync_config_inputs(&s.doc);
+                    },
+                ))
+                .child(menu_action(
+                    "mi-tab-trace",
+                    (state.show_inspector && tab == InspectorTab::Trace).then_some("●"),
+                    "Histórico (Trace)",
+                    "",
+                    true,
+                    |s, _| {
+                        s.open_menu = None;
+                        s.show_inspector = true;
+                        s.inspector.tab = InspectorTab::Trace;
+                    },
+                ));
+        }
+        MenuId::Help => {
+            popup = popup
+                .child(menu_action("mi-shortcuts", None, "Atalhos de Teclado...", "", true, |s, _| {
+                    s.open_menu = None;
+                    s.show_shortcuts_modal = true;
+                }))
+                .child(menu_sep())
+                .child(menu_action("mi-about", None, "Sobre o Halta...", "", true, |s, _| {
+                    s.open_menu = None;
+                    s.show_about_modal = true;
+                }));
+        }
+    }
+
+    popup
+}
+
+fn menu_header(label: &'static str) -> El {
+    el().w_full()
+        .px(8.0)
+        .py(3.0)
+        .child(
+            text(label)
+                .font(theme::FONT_BADGE)
+                .color(theme::text_muted()),
+        )
+}
+
+fn menu_sep() -> El {
+    el().w_full()
+        .py(3.0)
+        .px(4.0)
+        .child(theme::h_groove())
+}
+
+fn menu_action(
+    key: &'static str,
+    mark: Option<&'static str>,
+    label: &'static str,
+    shortcut: &'static str,
+    enabled: bool,
+    action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
+) -> El {
+    let fg = if enabled {
+        theme::text_primary()
+    } else {
+        theme::text_muted()
+    };
+
+    let mut item = row()
+        .key(key)
+        .role("menuitem")
+        .w_full()
+        .h(24.0)
+        .px(6.0)
+        .gap(6.0)
+        .justify_between()
+        .center_y()
+        .radius(2.0)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    el().w(14.0).center().child(
+                        text(mark.unwrap_or(""))
+                            .font(theme::FONT_SMALL)
+                            .color(theme::accent_blue()),
+                    ),
+                )
+                .child(text(label).font(theme::FONT_LABEL).color(fg)),
+        );
+
+    if !shortcut.is_empty() {
+        item = item.child(
+            text(shortcut)
+                .font(theme::FONT_MONO_SMALL)
+                .color(theme::text_muted()),
+        );
+    }
+
+    if enabled {
+        item = item
+            .hover(theme::accent_blue_soft())
+            .cursor(Cursor::Pointer)
+            .on_press(action);
+    } else {
+        item = item.disabled(true);
+    }
+
+    item
+}
+
+// ---------------------------------------------------------------------------
+// Single-Row Compact Traditional Desktop Toolbar
+// ---------------------------------------------------------------------------
 
 fn render_toolbar(state: &HaltaState) -> El {
     let active_tool = state.canvas.tool;
 
     let file_group = row()
-        .gap(4.0)
+        .gap(3.0)
         .center_y()
-        .child(tb_btn("tb-new", "Novo", false, |s: &mut HaltaState, _| {
+        .child(tb_icon_btn("tb-new", &icons::FILE_NEW, Some("Novo"), false, |s, _| {
+            s.close_overlays();
             s.show_new_modal = true;
-            s.show_examples_menu = false;
         }))
-        .child(tb_btn("tb-open", "Abrir", false, |s: &mut HaltaState, tx| {
-            s.show_examples_menu = false;
+        .child(tb_icon_btn("tb-open", &icons::FILE_OPEN, Some("Abrir"), false, |s, tx| {
             s.open_file_dialog(tx);
         }))
-        .child(tb_btn("tb-save", "Salvar", false, |s: &mut HaltaState, tx| {
-            s.show_examples_menu = false;
+        .child(tb_icon_btn("tb-save", &icons::FILE_SAVE, Some("Salvar"), false, |s, tx| {
             s.save_document(tx);
-        }))
-        .child(tb_btn("tb-save-as", "Salvar Como", false, |s: &mut HaltaState, tx| {
-            s.show_examples_menu = false;
-            s.save_as_file_dialog(tx);
-        }))
-        .child(tb_btn(
-            "tb-examples",
-            "Exemplos ▾",
-            state.show_examples_menu,
-            |s: &mut HaltaState, _| {
-                s.show_examples_menu = !s.show_examples_menu;
-            },
-        ));
-
-    let tools_group = row()
-        .gap(4.0)
-        .center_y()
-        .child(tool_btn("tool-select", "Selecionar (V)", active_tool == EditorTool::Select, EditorTool::Select))
-        .child(tool_btn("tool-state", "Estado (S)", active_tool == EditorTool::AddState, EditorTool::AddState))
-        .child(tool_btn("tool-trans", "Transição (T)", active_tool == EditorTool::AddTransition, EditorTool::AddTransition))
-        .child(tool_btn("tool-note", "Nota (N)", active_tool == EditorTool::AddNote, EditorTool::AddNote))
-        .child(tool_btn("tool-del", "Apagar (D)", active_tool == EditorTool::Delete, EditorTool::Delete));
+        }));
 
     let history_group = row()
-        .gap(4.0)
+        .gap(3.0)
         .center_y()
         .child(
-            tb_btn("tb-undo", "Desfazer", false, |s: &mut HaltaState, _| {
+            tb_icon_btn("tb-undo", &icons::UNDO, None, false, |s, _| {
                 if s.doc.undo() {
                     s.on_machine_mutated();
                 }
             })
+            .label("Desfazer")
             .disabled(!state.doc.can_undo()),
         )
         .child(
-            tb_btn("tb-redo", "Refazer", false, |s: &mut HaltaState, _| {
+            tb_icon_btn("tb-redo", &icons::REDO, None, false, |s, _| {
                 if s.doc.redo() {
                     s.on_machine_mutated();
                 }
             })
+            .label("Refazer")
             .disabled(!state.doc.can_redo()),
         );
 
-    let view_group = row()
-        .gap(4.0)
+    let tools_group = row()
+        .gap(3.0)
         .center_y()
-        .child(tb_btn("tb-zout", "−", false, |s: &mut HaltaState, tx| {
+        .child(tool_btn("tool-select", &icons::TOOL_SELECT, "Selecionar", active_tool == EditorTool::Select, EditorTool::Select))
+        .child(tool_btn("tool-state", &icons::TOOL_STATE, "Estado", active_tool == EditorTool::AddState, EditorTool::AddState))
+        .child(tool_btn("tool-trans", &icons::TOOL_TRANSITION, "Transição", active_tool == EditorTool::AddTransition, EditorTool::AddTransition))
+        .child(tool_btn("tool-note", &icons::TOOL_NOTE, "Nota", active_tool == EditorTool::AddNote, EditorTool::AddNote))
+        .child(tool_btn("tool-del", &icons::TOOL_DELETE, "Apagar", active_tool == EditorTool::Delete, EditorTool::Delete));
+
+    let view_group = row()
+        .gap(3.0)
+        .center_y()
+        .child(tb_text_btn("tb-zout", "−", false, |s, tx| {
             s.canvas.zoom_by(1.0 / 1.15);
             s.canvas.apply_camera_tx(tx);
         }))
         .child(
-            el().key("tb-zpct")
-                .role("button")
-                .h(26.0)
-                .w(46.0)
-                .center()
-                .radius(4.0)
-                .fill(theme::panel_bg())
-                .border(1.0, theme::border_color())
-                .hover(theme::hover_bg())
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut HaltaState, tx: &mut Tx| {
-                    s.canvas.reset_zoom();
-                    s.canvas.apply_camera_tx(tx);
-                })
-                .child(
-                    text("100%")
-                        .key("tb-zpct-txt")
-                        .live_text(&state.canvas.live_zoom_label)
-                        .font(theme::FONT_MONO_SMALL)
-                        .color(theme::text_primary()),
-                ),
+            theme::sunken_input(
+                el().key("tb-zpct")
+                    .role("button")
+                    .label("Redefinir zoom para 100%")
+                    .h(24.0)
+                    .w(44.0)
+                    .center(),
+            )
+            .hover(theme::chrome_light())
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut HaltaState, tx: &mut Tx| {
+                s.canvas.reset_zoom();
+                s.canvas.apply_camera_tx(tx);
+            })
+            .child(
+                text("100%")
+                    .key("tb-zpct-txt")
+                    .live_text(&state.canvas.live_zoom_label)
+                    .font(theme::FONT_MONO_SMALL)
+                    .color(theme::text_primary()),
+            ),
         )
-        .child(tb_btn("tb-zin", "+", false, |s: &mut HaltaState, tx| {
+        .child(tb_text_btn("tb-zin", "+", false, |s, tx| {
             s.canvas.zoom_by(1.15);
             s.canvas.apply_camera_tx(tx);
         }))
-        .child(tb_btn("tb-fit", "Enquadrar", false, |s: &mut HaltaState, tx| {
+        .child(tb_icon_btn("tb-fit", &icons::ZOOM_FIT, Some("Enquadrar"), false, |s, tx| {
             s.canvas.fit_to_machine(&s.doc.machine);
             tx.instant();
         }))
-        .child(tb_btn(
-            "tb-analysis",
-            "Análise",
-            state.show_analysis_overlays,
-            |s: &mut HaltaState, _| {
-                s.show_analysis_overlays = !s.show_analysis_overlays;
-            },
-        ))
-        .child(tb_btn(
+        .child(
+            tb_icon_btn(
+                "tb-analysis",
+                &icons::ANALYSIS,
+                None,
+                state.show_analysis_overlays,
+                |s, _| {
+                    s.show_analysis_overlays = !s.show_analysis_overlays;
+                },
+            )
+            .label("Alternar overlays de análise"),
+        )
+        .child(tb_icon_btn(
             "tb-inspector",
-            "Inspetor",
+            &icons::INSPECTOR,
+            Some("Inspetor"),
             state.show_inspector,
-            |s: &mut HaltaState, _| {
+            |s, _| {
                 s.show_inspector = !s.show_inspector;
             },
         ));
 
-    let mode_group = row()
-        .gap(4.0)
-        .center_y()
-        .child(tb_btn(
-            "mode-editor",
-            "Editor",
-            state.mode == AppMode::Editor,
-            |s: &mut HaltaState, _| s.mode = AppMode::Editor,
-        ))
-        .child(tb_btn(
-            "mode-sim",
-            "Simulador",
-            state.mode == AppMode::Simulator,
-            |s: &mut HaltaState, _| s.mode = AppMode::Simulator,
-        ))
-        .child(tb_btn(
-            "mode-batch",
-            "Multiple Run",
-            state.mode == AppMode::MultipleRun,
-            |s: &mut HaltaState, _| s.mode = AppMode::MultipleRun,
-        ));
+    // Classic recessed mode switcher well
+    let mode_group = theme::sunken_well(
+        row()
+            .key("halta-mode-switcher")
+            .padding(2.0)
+            .gap(2.0)
+            .center_y(),
+    )
+    .child(mode_btn(
+        "mode-editor",
+        "Editor",
+        state.mode == AppMode::Editor,
+        |s: &mut HaltaState, _| s.mode = AppMode::Editor,
+    ))
+    .child(mode_btn(
+        "mode-sim",
+        "Simulador",
+        state.mode == AppMode::Simulator,
+        |s: &mut HaltaState, _| s.mode = AppMode::Simulator,
+    ))
+    .child(mode_btn(
+        "mode-batch",
+        "Multiple Run",
+        state.mode == AppMode::MultipleRun,
+        |s: &mut HaltaState, _| s.mode = AppMode::MultipleRun,
+    ));
 
     row()
         .key("halta-toolbar")
         .role("toolbar")
         .label("Barra de ferramentas")
         .w_full()
-        .px(10.0)
-        .py(6.0)
-        .gap(8.0)
+        .px(8.0)
+        .py(4.0)
+        .gap(6.0)
         .justify_between()
         .center_y()
         .flex_wrap()
-        .fill(theme::chrome_bg())
+        .fill(theme::toolbar_bottom())
+        .gradient(theme::toolbar_top(), theme::toolbar_bottom())
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::bevel_light())
         .child(
             row()
-                .gap(8.0)
+                .gap(6.0)
                 .center_y()
                 .flex_wrap()
                 .child(file_group)
-                .child(tb_divider())
+                .child(theme::v_groove(20.0))
+                .child(history_group)
+                .child(theme::v_groove(20.0))
                 .child(tools_group)
-                .child(tb_divider())
-                .child(history_group),
+                .child(theme::v_groove(20.0))
+                .child(view_group),
         )
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(view_group)
-                .child(tb_divider())
-                .child(mode_group),
-        )
+        .child(mode_group)
 }
+
+// ---------------------------------------------------------------------------
+// Classic Recessed Desktop Status Bar
+// ---------------------------------------------------------------------------
 
 fn render_status_bar(state: &HaltaState) -> El {
     let name = state.doc.display_name();
@@ -938,268 +1657,522 @@ fn render_status_bar(state: &HaltaState) -> El {
     let transitions = state.doc.machine.transitions().len();
     let tapes = state.doc.machine.tape_count();
 
-    let (val_text, val_bg, val_fg) = match &state.doc.validation {
-        Ok(()) => ("Válida".to_string(), theme::success_bg(), theme::success_fg()),
-        Err(err) => (format!("Inválida: {err}"), theme::danger_bg(), theme::danger_fg()),
+    let (val_text, val_dot, val_fg) = match &state.doc.validation {
+        Ok(()) => ("Válida".to_string(), theme::sim_accepted_stroke(), theme::success_fg()),
+        Err(err) => (format!("Inválida: {err}"), theme::danger_fg(), theme::danger_fg()),
     };
 
     let mut left = row()
         .key("status-left")
-        .gap(10.0)
+        .gap(4.0)
         .center_y()
         .child(
-            text(name)
-                .key("status-name")
-                .font(theme::FONT_MONO_SMALL)
-                .color(theme::text_primary()),
+            status_pane("status-name-pane")
+                .child(
+                    text(name)
+                        .key("status-name")
+                        .font(theme::FONT_MONO_SMALL)
+                        .color(theme::text_primary()),
+                ),
         )
         .child(
-            text(format!(
-                "{states} estado(s) · {transitions} transição(ões) · {tapes} fita(s)"
-            ))
-            .key("status-counts")
-            .font(theme::FONT_SMALL)
-            .color(theme::text_secondary()),
+            status_pane("status-counts-pane")
+                .child(
+                    text(format!(
+                        "{states} estado(s) · {transitions} transição(ões) · {tapes} fita(s)"
+                    ))
+                    .key("status-counts")
+                    .font(theme::FONT_SMALL)
+                    .color(theme::text_secondary()),
+                ),
         )
         .child(
-            el().key("status-valid")
+            status_pane("status-valid")
                 .role("button")
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .fill(val_bg)
                 .cursor(Cursor::Pointer)
+                .hover(theme::hover_bg())
                 .on_press(|s: &mut HaltaState| {
                     s.show_inspector = true;
                     s.inspector.tab = InspectorTab::Analysis;
                 })
-                .child(text(val_text).font(theme::FONT_BADGE).color(val_fg)),
+                .child(
+                    row()
+                        .gap(5.0)
+                        .center_y()
+                        .child(el().size(7.0, 7.0).radius(4.0).fill(val_dot))
+                        .child(text(val_text).font(theme::FONT_SMALL).color(val_fg)),
+                ),
         );
 
     if !state.canvas.show_detail_labels() {
         left = left.child(
-            el().key("status-lod-pill")
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .fill(theme::subtle_bg())
-                .border(1.0, theme::border_color())
-                .child(
-                    text("Labels ocultos (zoom < 48%)")
-                        .font(theme::FONT_BADGE)
-                        .color(theme::text_secondary()),
-                ),
+            status_pane("status-lod-pill").child(
+                text("Labels ocultos (zoom < 48%)")
+                    .font(theme::FONT_BADGE)
+                    .color(theme::text_secondary()),
+            ),
         );
     }
 
     if let Some((msg, is_err)) = &state.status_notice {
         left = left.child(
-            text(msg.clone())
-                .key("status-notice")
-                .font(theme::FONT_SMALL)
-                .color(if *is_err {
-                    theme::danger_fg()
-                } else {
-                    theme::accent_blue()
-                }),
+            status_pane("status-notice-pane").child(
+                text(msg.clone())
+                    .key("status-notice")
+                    .font(theme::FONT_SMALL)
+                    .color(if *is_err {
+                        theme::danger_fg()
+                    } else {
+                        theme::accent_blue()
+                    }),
+            ),
         );
     }
 
     row()
         .key("halta-status-bar")
         .w_full()
-        .px(12.0)
-        .py(5.0)
+        .px(6.0)
+        .py(3.0)
+        .gap(6.0)
         .justify_between()
         .center_y()
         .fill(theme::chrome_bg())
         .child(left)
         .child(
-            text("Arraste .jff para abrir · Roda do mouse = zoom · Botão direito = menu")
-                .font(theme::FONT_BADGE)
-                .color(theme::text_muted()),
+            status_pane("status-hint-pane").child(
+                text("Arraste .jff · Scroll = zoom · Botão direito = menu")
+                    .font(theme::FONT_BADGE)
+                    .color(theme::text_muted()),
+            ),
         )
 }
 
-fn render_examples_menu() -> El {
-    col()
-        .key("examples-menu")
-        .role("menu")
-        .absolute(172.0, 38.0)
-        .w(230.0)
-        .padding(4.0)
-        .gap(2.0)
-        .radius(6.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .modal(true, |s: &mut HaltaState| s.show_examples_menu = false)
-        .child(example_item("ex-anbn", "aⁿbⁿ (1 fita)", "tm_1tape_anbn.jff", EXAMPLE_ANBN, &["aabb"]))
-        .child(example_item("ex-2tape", "Cópia (2 fitas)", "tm_2tape_copy.jff", EXAMPLE_2TAPE_COPY, &["101", ""]))
-        .child(example_item("ex-3tape", "Soma unária (3 fitas)", "tm_3tape_add.jff", EXAMPLE_3TAPE_ADD, &["11", "111", ""]))
-        .child(example_item("ex-ndtm", "Não-determinística (NDTM)", "tm_1tape_ndtm.jff", EXAMPLE_NDTM, &["ab"]))
-        .child(example_item("ex-pat", "Padrões e variáveis", "tm_1tape_patterns.jff", EXAMPLE_PATTERNS, &["ab"]))
+fn status_pane(key: &'static str) -> El {
+    theme::sunken_well(
+        el().key(key)
+            .h(20.0)
+            .px(7.0)
+            .center_y(),
+    )
 }
 
-fn example_item(
-    key: &'static str,
-    label: &'static str,
-    filename: &'static str,
-    xml: &'static str,
-    sample_inputs: &'static [&'static str],
+// ---------------------------------------------------------------------------
+// Classic Desktop Dialogs (New Machine / Shortcuts / About)
+// ---------------------------------------------------------------------------
+
+fn desktop_dialog_shell(
+    backdrop_key: &'static str,
+    dialog_key: &'static str,
+    title: &'static str,
+    width: f32,
+    on_close: impl Fn(&mut HaltaState) + Copy + 'static,
+    body: El,
 ) -> El {
-    el().key(key)
-        .role("menuitem")
+    let header = row()
         .w_full()
         .h(28.0)
         .px(10.0)
+        .justify_between()
         .center_y()
-        .radius(4.0)
-        .hover(theme::hover_bg())
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut HaltaState| s.load_example(filename, xml, sample_inputs))
-        .child(text(label).font(theme::FONT_LABEL).color(theme::text_primary()))
+        .fill(theme::titlebar_bottom())
+        .gradient(theme::titlebar_top(), theme::titlebar_bottom())
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::titlebar_highlight())
+        .child(
+            text(title)
+                .font(theme::FONT_TITLEBAR)
+                .color(theme::titlebar_fg()),
+        )
+        .child(
+            el().key(format!("{dialog_key}-close"))
+                .role("button")
+                .label("Fechar diálogo")
+                .size(18.0, 18.0)
+                .center()
+                .radius(2.0)
+                .fill(theme::chrome_bg())
+                .border(1.0, theme::titlebar_border())
+                .hover(theme::danger_bg())
+                .cursor(Cursor::Pointer)
+                .on_press(on_close)
+                .child(text("×").font(theme::FONT_LABEL).color(theme::text_primary())),
+        );
+
+    let card = col()
+        .key(dialog_key)
+        .role("dialog")
+        .w(width)
+        .radius(2.0)
+        .fill(theme::chrome_bg())
+        .border(1.0, theme::border_strong())
+        .box_shadow(Shadow {
+            x: 3.0,
+            y: 4.0,
+            blur: 10.0,
+            spread: 0.0,
+            color: rune::Color::srgba(0x00000048),
+            inset: false,
+        })
+        .modal(true, on_close)
+        .child(header)
+        .child(el().w_full().h(1.0).fill(theme::titlebar_border()))
+        .child(col().w_full().padding(14.0).gap(12.0).child(body));
+
+    el().key(backdrop_key)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(rune::Color::srgba(0x161D2655))
+        .child(card)
 }
 
 fn render_new_machine_modal(state: &HaltaState) -> El {
-    let mut tape_pills = row().gap(8.0).center_y();
+    let mut tape_pills = row().gap(6.0).center_y();
     for count in 1..=4 {
         let active = state.new_tape_count == count;
-        tape_pills = tape_pills.child(
-            el().key(format!("new-tapes-{count}"))
-                .role("button")
-                .size(48.0, 32.0)
-                .center()
-                .radius(6.0)
-                .fill(if active {
+        let base = el()
+            .key(format!("new-tapes-{count}"))
+            .role("button")
+            .size(56.0, 30.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut HaltaState| s.new_tape_count = count)
+            .child(
+                text(if count == 1 {
+                    "1 fita".to_string()
+                } else {
+                    format!("{count} fitas")
+                })
+                .font(theme::FONT_LABEL)
+                .color(if active {
                     theme::accent_blue()
                 } else {
-                    theme::subtle_bg()
-                })
-                .border(
-                    1.0,
-                    if active {
-                        theme::accent_blue()
-                    } else {
-                        theme::border_color()
-                    },
-                )
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut HaltaState| s.new_tape_count = count)
-                .child(
-                    text(format!("{count}"))
-                        .font(theme::FONT_TITLE)
-                        .color(if active {
-                            theme::panel_bg()
-                        } else {
-                            theme::text_primary()
-                        }),
-                ),
-        );
+                    theme::text_primary()
+                }),
+            );
+        tape_pills = tape_pills.child(if active {
+            theme::pressed_surface(base)
+        } else {
+            theme::raised_surface(base).hover(theme::chrome_light())
+        });
     }
 
-    let card = col()
-        .key("new-machine-dialog")
-        .role("dialog")
-        .w(320.0)
-        .padding(18.0)
-        .gap(14.0)
-        .radius(8.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .modal(true, |s: &mut HaltaState| s.show_new_modal = false)
+    let body = col()
+        .w_full()
+        .gap(12.0)
         .child(
-            text("Nova Máquina de Turing")
-                .font(theme::FONT_TITLE)
+            text("Escolha o número de fitas da nova Máquina de Turing:")
+                .font(theme::FONT_BODY)
                 .color(theme::text_primary()),
         )
-        .child(
-            text("Número de fitas:")
-                .font(theme::FONT_LABEL)
-                .color(theme::text_secondary()),
-        )
         .child(tape_pills)
+        .child(theme::h_groove())
         .child(
             row()
                 .w_full()
                 .gap(8.0)
-                .justify_between()
-                .child(tb_btn("new-cancel", "Cancelar", false, |s: &mut HaltaState, _| {
+                .justify_end()
+                .child(dialog_btn("new-cancel", "Cancelar", false, |s, _| {
                     s.show_new_modal = false;
                 }))
-                .child(tb_btn("new-confirm", "Criar Máquina", true, |s: &mut HaltaState, _| {
+                .child(dialog_btn("new-confirm", "Criar Máquina", true, |s, _| {
                     let count = s.new_tape_count;
                     s.create_new_machine(count);
                 })),
         );
 
-    el().key("new-machine-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .fill(rune::Color::srgba(0x0F172A55))
-        .child(card)
+    desktop_dialog_shell(
+        "new-machine-backdrop",
+        "new-machine-dialog",
+        "Nova Máquina de Turing",
+        336.0,
+        |s: &mut HaltaState| s.show_new_modal = false,
+        body,
+    )
 }
 
-fn tb_btn(
+fn render_shortcuts_modal() -> El {
+    let rows_data = [
+        ("Ctrl+N", "Nova Máquina de Turing"),
+        ("Ctrl+O", "Abrir arquivo .jff"),
+        ("Ctrl+S / Ctrl+Shift+S", "Salvar / Salvar Como"),
+        ("Ctrl+Z / Ctrl+Y", "Desfazer / Refazer"),
+        ("V / S / T / N / D", "Selecionar / Estado / Transição / Nota / Apagar"),
+        ("Del / Backspace", "Remover elemento selecionado"),
+        ("F10", "Avançar um passo na simulação"),
+        ("Ctrl++ / Ctrl+- / Ctrl+0", "Zoom + / Zoom − / Redefinir 100%"),
+        ("Esc", "Fechar menus ou cancelar transição"),
+    ];
+
+    let mut table = col().w_full().gap(4.0);
+    for (keys, desc) in rows_data {
+        table = table.child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .py(2.0)
+                .child(
+                    text(keys)
+                        .font(theme::FONT_MONO_SMALL)
+                        .color(theme::accent_blue()),
+                )
+                .child(
+                    text(desc)
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_primary()),
+                ),
+        );
+    }
+
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .child(theme::sunken_input(col().w_full().padding(10.0).child(table)))
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(dialog_btn("shortcuts-ok", "Fechar", true, |s, _| {
+                    s.show_shortcuts_modal = false;
+                })),
+        );
+
+    desktop_dialog_shell(
+        "shortcuts-backdrop",
+        "shortcuts-dialog",
+        "Atalhos de Teclado",
+        430.0,
+        |s: &mut HaltaState| s.show_shortcuts_modal = false,
+        body,
+    )
+}
+
+fn render_about_modal() -> El {
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            row()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    el().size(44.0, 44.0)
+                        .center()
+                        .radius(3.0)
+                        .fill(theme::titlebar_bottom())
+                        .gradient(theme::titlebar_top(), theme::titlebar_bottom())
+                        .border(1.0, theme::titlebar_border())
+                        .child(icon(&icons::HALTA_MARK, 28.0).color(theme::titlebar_accent())),
+                )
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Halta — Simulador de Máquinas de Turing")
+                                .font(theme::FONT_TITLE)
+                                .color(theme::text_primary()),
+                        )
+                        .child(
+                            text("Versão 0.1.0 · Motor determinístico, NDTM e multi-fita")
+                                .font(theme::FONT_SMALL)
+                                .color(theme::text_secondary()),
+                        ),
+                ),
+        )
+        .child(
+            theme::sunken_input(
+                col().w_full().padding(10.0).gap(4.0)
+                    .child(
+                        text("Editor e simulador compatível com o formato JFLAP (.jff), com análise estática, execução em lote (Multiple Run) e renderização vetorial acelerada por GPU.")
+                            .font(theme::FONT_BODY)
+                            .color(theme::text_primary())
+                            .wrap(),
+                    ),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(dialog_btn("about-ok", "OK", true, |s, _| {
+                    s.show_about_modal = false;
+                })),
+        );
+
+    desktop_dialog_shell(
+        "about-backdrop",
+        "about-dialog",
+        "Sobre o Halta",
+        400.0,
+        |s: &mut HaltaState| s.show_about_modal = false,
+        body,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Classic Tactile Toolbar & Dialog Controls
+// ---------------------------------------------------------------------------
+
+fn tb_icon_btn(
+    key: &'static str,
+    svg: &'static Icon,
+    label: Option<&'static str>,
+    active: bool,
+    action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
+) -> El {
+    let fg = if active {
+        theme::accent_blue()
+    } else {
+        theme::text_primary()
+    };
+
+    let mut content = row()
+        .gap(5.0)
+        .center()
+        .child(icon(svg, 13.0).color(fg));
+
+    if let Some(lbl) = label {
+        content = content.child(text(lbl).font(theme::FONT_LABEL).color(fg));
+    }
+
+    let base = el()
+        .key(key)
+        .role("button")
+        .h(24.0)
+        .px(if label.is_some() { 7.0 } else { 5.0 })
+        .center()
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(content);
+
+    if active {
+        theme::pressed_surface(base)
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
+}
+
+fn tb_text_btn(
     key: &'static str,
     label: &'static str,
     active: bool,
     action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
+    let fg = if active {
+        theme::accent_blue()
+    } else {
+        theme::text_primary()
+    };
+
+    let base = el()
+        .key(key)
         .role("button")
-        .h(26.0)
+        .h(24.0)
+        .px(7.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(text(label).font(theme::FONT_LABEL).color(fg));
+
+    if active {
+        theme::pressed_surface(base)
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
+}
+
+fn mode_btn(
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
+) -> El {
+    let base = el()
+        .key(key)
+        .role("button")
+        .h(20.0)
         .px(8.0)
         .center()
-        .radius(4.0)
-        .fill(if active {
-            theme::accent_blue()
-        } else {
-            theme::panel_bg()
-        })
-        .border(
-            1.0,
-            if active {
-                theme::accent_blue()
-            } else {
-                theme::border_color()
-            },
-        )
-        .hover(if active {
-            theme::sim_active_stroke()
-        } else {
-            theme::hover_bg()
-        })
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(
+            text(label)
+                .font(theme::FONT_SMALL)
+                .color(if active {
+                    theme::titlebar_fg()
+                } else {
+                    theme::text_primary()
+                }),
+        );
+
+    if active {
+        theme::primary_surface(base)
+    } else {
+        base.radius(2.0).hover(theme::hover_bg())
+    }
+}
+
+fn dialog_btn(
+    key: &'static str,
+    label: &'static str,
+    primary: bool,
+    action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
+) -> El {
+    let base = el()
+        .key(key)
+        .role("button")
+        .h(26.0)
+        .px(12.0)
+        .center()
         .cursor(Cursor::Pointer)
         .on_press(action)
         .child(
             text(label)
                 .font(theme::FONT_LABEL)
-                .color(if active {
-                    theme::panel_bg()
+                .color(if primary {
+                    theme::titlebar_fg()
                 } else {
                     theme::text_primary()
                 }),
-        )
+        );
+
+    if primary {
+        theme::primary_surface(base).hover(theme::sim_active_stroke())
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
 }
 
-fn tool_btn(key: &'static str, label: &'static str, active: bool, tool: EditorTool) -> El {
-    tb_btn(key, label, active, move |s: &mut HaltaState, _| {
+fn tool_btn(
+    key: &'static str,
+    svg: &'static Icon,
+    label: &'static str,
+    active: bool,
+    tool: EditorTool,
+) -> El {
+    tb_icon_btn(key, svg, Some(label), active, move |s: &mut HaltaState, _| {
         s.canvas.set_tool(tool);
     })
 }
 
-fn tb_divider() -> El {
-    el().size(1.0, 18.0).fill(theme::border_color())
-}
-
 fn render_inspector_resizer() -> El {
+    let grip = col()
+        .gap(3.0)
+        .center()
+        .inert()
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()))
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()))
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()))
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()));
+
     el().key("halta-insp-resizer")
-        .w(5.0)
+        .w(6.0)
         .h_full()
         .center()
         .fill(theme::chrome_bg())
+        .border_sides([0.0, 1.0, 0.0, 1.0], theme::border_color())
         .hover(theme::accent_blue_soft())
         .cursor(Cursor::ResizeColumn)
         .on_drag(|s: &mut HaltaState, d: &mut Drag, tx: &mut Tx| match d.phase {
@@ -1210,15 +2183,25 @@ fn render_inspector_resizer() -> El {
             }
             Phase::Up => {}
         })
-        .child(el().w(1.0).h_full().fill(theme::border_color()).inert())
+        .child(grip)
 }
 
 fn render_dock_resizer() -> El {
+    let grip = row()
+        .gap(3.0)
+        .center()
+        .inert()
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()))
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()))
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()))
+        .child(el().size(2.0, 2.0).fill(theme::border_strong()));
+
     el().key("halta-dock-resizer")
         .w_full()
-        .h(5.0)
+        .h(6.0)
         .center()
         .fill(theme::chrome_bg())
+        .border_sides([1.0, 0.0, 1.0, 0.0], theme::border_color())
         .hover(theme::accent_blue_soft())
         .cursor(Cursor::ResizeRow)
         .on_drag(|s: &mut HaltaState, d: &mut Drag, tx: &mut Tx| match d.phase {
@@ -1229,5 +2212,5 @@ fn render_dock_resizer() -> El {
             }
             Phase::Up => {}
         })
-        .child(el().w_full().h(1.0).fill(theme::border_color()).inert())
+        .child(grip)
 }

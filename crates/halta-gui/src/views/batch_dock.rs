@@ -19,23 +19,13 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
         .key("batch-top-left")
         .gap(6.0)
         .center_y()
-        .child(
-            el().key("batch-run-all")
+        .child({
+            let run_base = el()
+                .key("batch-run-all")
                 .role("button")
-                .h(26.0)
-                .px(12.0)
+                .h(24.0)
+                .px(10.0)
                 .center()
-                .radius(4.0)
-                .fill(if is_running {
-                    theme::border_color()
-                } else {
-                    theme::accent_blue()
-                })
-                .hover(if is_running {
-                    theme::border_color()
-                } else {
-                    theme::sim_active_stroke()
-                })
                 .cursor(if is_running {
                     Cursor::Default
                 } else {
@@ -53,9 +43,17 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                         "▶ Executar Todos"
                     })
                     .font(theme::FONT_LABEL)
-                    .color(theme::panel_bg()),
-                ),
-        )
+                    .color(theme::titlebar_fg()),
+                );
+            if is_running {
+                run_base
+                    .radius(2.0)
+                    .fill(theme::border_color())
+                    .border(1.0, theme::border_strong())
+            } else {
+                theme::primary_surface(run_base).hover(theme::sim_active_stroke())
+            }
+        })
         .child(secondary_btn("batch-add-row", "+ Adicionar Caso", |s, _| {
             let tapes = s.doc.machine.tape_count();
             s.batch.add_row(tapes);
@@ -122,11 +120,13 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
     let top_bar = row()
         .key("batch-top-bar")
         .w_full()
-        .px(12.0)
-        .py(7.0)
+        .px(10.0)
+        .py(5.0)
         .justify_between()
         .center_y()
-        .fill(theme::chrome_bg())
+        .fill(theme::toolbar_bottom())
+        .gradient(theme::toolbar_top(), theme::toolbar_bottom())
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::bevel_light())
         .child(top_left)
         .child(summary);
 
@@ -134,11 +134,11 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
     let mut header = row()
         .key("batch-table-header")
         .w_full()
-        .px(12.0)
-        .py(5.0)
+        .px(10.0)
+        .py(4.0)
         .gap(8.0)
         .center_y()
-        .fill(theme::subtle_bg())
+        .fill(theme::chrome_bg())
         .child(header_cell("#", 28.0));
 
     for t in 0..tape_count {
@@ -186,10 +186,11 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                             (theme::warning_bg(), theme::warning_fg(), "Limite")
                         }
                     };
-                    el().px(7.0)
+                    el().px(6.0)
                         .py(2.0)
-                        .radius(4.0)
+                        .radius(2.0)
                         .fill(bg)
+                        .border(1.0, fg)
                         .child(text(label).font(theme::FONT_BADGE).color(fg))
                 }
                 None => el().child(
@@ -227,9 +228,9 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                 .gap(8.0)
                 .center_y()
                 .fill(if row_idx % 2 == 0 {
-                    theme::panel_bg()
+                    theme::surface_white()
                 } else {
-                    theme::subtle_bg()
+                    theme::panel_bg()
                 })
                 .child(
                     el().w(28.0).child(
@@ -242,39 +243,38 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
             for t in 0..tape_count {
                 if let Some(edit) = batch_row.inputs.get(t) {
                     line = line.child(
-                        row()
-                            .key(format!("batch-in-box-{row_id}-{t}"))
-                            .w(150.0)
-                            .h(26.0)
-                            .px(7.0)
-                            .center_y()
-                            .radius(4.0)
-                            .fill(theme::panel_bg())
-                            .border(1.0, theme::border_color())
-                            .clip_rounded(4.0)
-                            .child(
-                                text_input(edit, theme::FONT_MONO_SMALL)
-                                    .key(format!("batch-in-{row_id}-{t}"))
-                                    .label(format!("Caso {} Fita {}", row_idx + 1, t + 1))
-                                    .placeholder(format!("Fita {}", t + 1), theme::text_muted())
-                                    .color(theme::text_primary())
-                                    .caret(theme::accent_blue(), theme::accent_blue_soft())
-                                    .single_line()
-                                    .grow(1.0)
-                                    .shrink()
-                                    .min_w(0.0)
-                                    .on_edit(move |s: &mut HaltaState| {
-                                        if let Some(r) = s.batch.rows.get_mut(row_idx) {
-                                            r.result = None;
-                                        }
-                                        &mut s.batch.rows[row_idx].inputs[t]
-                                    })
-                                    .on_submit(|s: &mut HaltaState, _: &mut Tx| {
-                                        if !s.batch.is_running {
-                                            s.spawn_run_batch();
-                                        }
-                                    }),
-                            ),
+                        theme::sunken_input(
+                            row()
+                                .key(format!("batch-in-box-{row_id}-{t}"))
+                                .w(150.0)
+                                .h(24.0)
+                                .px(6.0)
+                                .center_y()
+                                .clip_rounded(2.0),
+                        )
+                        .child(
+                            text_input(edit, theme::FONT_MONO_SMALL)
+                                .key(format!("batch-in-{row_id}-{t}"))
+                                .label(format!("Caso {} Fita {}", row_idx + 1, t + 1))
+                                .placeholder(format!("Fita {}", t + 1), theme::text_muted())
+                                .color(theme::text_primary())
+                                .caret(theme::accent_blue(), theme::accent_blue_soft())
+                                .single_line()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .on_edit(move |s: &mut HaltaState| {
+                                    if let Some(r) = s.batch.rows.get_mut(row_idx) {
+                                        r.result = None;
+                                    }
+                                    &mut s.batch.rows[row_idx].inputs[t]
+                                })
+                                .on_submit(|s: &mut HaltaState, _: &mut Tx| {
+                                    if !s.batch.is_running {
+                                        s.spawn_run_batch();
+                                    }
+                                }),
+                        ),
                     );
                 }
             }
@@ -302,33 +302,33 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                         .gap(4.0)
                         .center_y()
                         .child(
-                            el().key(format!("batch-debug-{row_idx}"))
-                                .role("button")
-                                .h(24.0)
-                                .px(8.0)
-                                .center()
-                                .radius(4.0)
-                                .fill(theme::panel_bg())
-                                .border(1.0, theme::border_color())
-                                .hover(theme::accent_blue_soft())
-                                .cursor(Cursor::Pointer)
-                                .on_press(move |s: &mut HaltaState| {
-                                    s.debug_batch_row(row_idx);
-                                })
-                                .child(
-                                    text("Depurar")
-                                        .font(theme::FONT_SMALL)
-                                        .color(theme::accent_blue()),
-                                ),
+                            theme::raised_surface(
+                                el().key(format!("batch-debug-{row_idx}"))
+                                    .role("button")
+                                    .h(22.0)
+                                    .px(7.0)
+                                    .center()
+                                    .cursor(Cursor::Pointer)
+                                    .on_press(move |s: &mut HaltaState| {
+                                        s.debug_batch_row(row_idx);
+                                    })
+                                    .child(
+                                        text("Depurar")
+                                            .font(theme::FONT_SMALL)
+                                            .color(theme::accent_blue()),
+                                    ),
+                            )
+                            .hover(theme::accent_blue_soft()),
                         )
                         .child(
                             el().key(format!("batch-del-{row_idx}"))
                                 .role("button")
-                                .size(24.0, 24.0)
+                                .size(22.0, 22.0)
                                 .center()
-                                .radius(4.0)
+                                .radius(2.0)
                                 .fill(theme::danger_bg())
                                 .border(1.0, theme::danger_fg())
+                                .hover(theme::sim_rejected_fill())
                                 .cursor(Cursor::Pointer)
                                 .on_press(move |s: &mut HaltaState| {
                                     s.batch.remove_row(row_idx);
@@ -351,11 +351,11 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
         .key("halta-batch-dock")
         .w_full()
         .h(state.dock_height)
-        .fill(theme::panel_bg())
+        .fill(theme::surface_white())
         .child(top_bar)
-        .child(el().w_full().h(1.0).fill(theme::border_color()))
+        .child(theme::h_groove())
         .child(header)
-        .child(el().w_full().h(1.0).fill(theme::border_light()))
+        .child(el().w_full().h(1.0).fill(theme::border_color()))
         .child(
             col()
                 .key("batch-scroll")
@@ -371,7 +371,7 @@ fn header_cell(label: &str, width: f32) -> El {
     el().w(width).child(
         text(label.to_string())
             .font(theme::FONT_SMALL)
-            .color(theme::text_secondary()),
+            .color(theme::text_primary()),
     )
 }
 
@@ -380,25 +380,25 @@ fn secondary_btn(
     label: &'static str,
     action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
-        .role("button")
-        .h(26.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .hover(theme::hover_bg())
-        .cursor(Cursor::Pointer)
-        .on_press(action)
-        .child(text(label).font(theme::FONT_SMALL).color(theme::text_primary()))
+    theme::raised_surface(
+        el().key(key)
+            .role("button")
+            .h(24.0)
+            .px(8.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(action)
+            .child(text(label).font(theme::FONT_SMALL).color(theme::text_primary())),
+    )
+    .hover(theme::chrome_light())
 }
 
 fn summary_pill(key: &'static str, label: String, bg: rune::Color, fg: rune::Color) -> El {
     el().key(key)
         .px(7.0)
         .py(2.0)
-        .radius(4.0)
+        .radius(2.0)
         .fill(bg)
+        .border(1.0, fg)
         .child(text(label).font(theme::FONT_BADGE).color(fg))
 }

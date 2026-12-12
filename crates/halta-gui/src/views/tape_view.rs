@@ -19,16 +19,11 @@ pub fn render_tapes(
             .w_full()
             .gap(6.0)
             .child(
-                el().w_full()
-                    .padding(10.0)
-                    .radius(6.0)
-                    .fill(theme::subtle_bg())
-                    .border(1.0, theme::border_light())
-                    .child(
-                        text("Clique em \"Iniciar\" ou \"Passo (F10)\" para visualizar as fitas.")
-                            .font(theme::FONT_BODY)
-                            .color(theme::text_secondary()),
-                    ),
+                theme::sunken_input(el().w_full().padding(10.0)).child(
+                    text("Clique em \"Iniciar\" ou \"Passo (F10)\" para visualizar as fitas.")
+                        .font(theme::FONT_BODY)
+                        .color(theme::text_secondary()),
+                ),
             );
     };
 
@@ -112,7 +107,7 @@ pub fn render_tapes(
             let cell_box = el()
                 .size(30.0, 30.0)
                 .center()
-                .radius(4.0)
+                .radius(1.0)
                 .fill(if is_head {
                     theme::tape_head_bg()
                 } else {
@@ -173,9 +168,9 @@ pub fn render_tapes(
             .w_full()
             .padding(8.0)
             .gap(4.0)
-            .radius(6.0)
-            .fill(theme::subtle_bg())
-            .border(1.0, theme::border_light())
+            .radius(2.0)
+            .fill(theme::chrome_light())
+            .border(1.0, theme::border_color())
             .child(header)
             .child(strip);
 
@@ -186,15 +181,14 @@ pub fn render_tapes(
 }
 
 fn tape_nav_btn(key: String, label: &'static str, action: impl Fn(&mut HaltaState) + 'static) -> El {
-    el().key(key)
-        .role("button")
-        .size(24.0, 22.0)
-        .center()
-        .radius(4.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .hover(theme::hover_bg())
-        .cursor(Cursor::Pointer)
-        .on_press(action)
-        .child(text(label).font(theme::FONT_SMALL).color(theme::text_primary()))
+    theme::raised_surface(
+        el().key(key)
+            .role("button")
+            .size(22.0, 20.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(action)
+            .child(text(label).font(theme::FONT_SMALL).color(theme::text_primary())),
+    )
+    .hover(theme::chrome_light())
 }

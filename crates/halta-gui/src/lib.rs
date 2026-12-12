@@ -1,11 +1,12 @@
 //! Halta GUI — Desktop & WebAssembly Turing Machine Editor & Simulator powered by Rune.
 
 pub mod canvas;
+pub mod icons;
 pub mod state;
 pub mod theme;
 pub mod views;
 
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, Titlebar};
 
 use crate::views::app::{AppMode, HaltaState, on_key, poll, view};
 
@@ -95,6 +96,10 @@ fn scene_batch(s: &mut HaltaState) {
     s.batch.run_all_sync(&s.doc.machine, &s.doc.sim_config);
 }
 
+fn scene_menu(s: &mut HaltaState) {
+    s.open_menu = Some(crate::views::app::MenuId::File);
+}
+
 pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
     let spec = AppSpec::<HaltaState> {
         min_size: Some((860.0, 560.0)),
@@ -106,6 +111,7 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             ("analysis", scene_analysis),
             ("config", scene_config),
             ("batch", scene_batch),
+            ("menu", scene_menu),
         ],
         setup: Some(|s, waker| s.set_waker(waker)),
         poll: Some(poll),
@@ -116,7 +122,9 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             view,
         )
     };
-    App::new(spec).with_state(initial)
+    App::new(spec)
+        .titlebar(Titlebar::new(32.0).own_frame(true))
+        .with_state(initial)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -450,5 +458,87 @@ mod tests {
         let reloaded = crate::state::document::DocumentModel::load_file(&tmp_path).unwrap();
         assert_eq!(reloaded.machine.state_count(), 2);
         let _ = std::fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn title_menu_bar_opens_dropdowns_and_triggers_actions() {
+        use crate::views::app::MenuId;
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(HaltaState::default_demo(), view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        assert!(rt.find("halta-titlebar").is_some());
+        assert!(rt.find("halta-menubar").is_some());
+        assert!(rt.find("titlebar-doc-title").is_some());
+
+        // Open File menu, hover across Edit -> Simulate -> File, and load 2-tape example.
+        let (fx, fy) = rt.find("menu-file").unwrap();
+        let (edx, edy) = rt.find("menu-edit").unwrap();
+        let (smx, smy) = rt.find("menu-sim").unwrap();
+
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.open_menu, Some(MenuId::File));
+        assert!(rt.find("halta-menu-dropdown").is_some());
+
+        // Hovering another top-level menu while one is open immediately switches the dropdown.
+        rt.pointer_move(edx, edy);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.open_menu, Some(MenuId::Edit));
+        assert!(rt.find("mi-undo").is_some());
+
+        rt.pointer_move(smx, smy);
+        rt.frame(3.0 / 60.0);
+        assert_eq!(rt.state.open_menu, Some(MenuId::Simulate));
+        assert!(rt.find("mi-sim-step").is_some());
+
+        // Hover back to File and click the 2-tape copy example.
+        rt.pointer_move(fx, fy);
+        rt.frame(4.0 / 60.0);
+        assert_eq!(rt.state.open_menu, Some(MenuId::File));
+
+        let (ex, ey) = rt.find("ex-2tape").unwrap();
+        rt.pointer_down(ex, ey);
+        rt.pointer_up(ex, ey);
+        rt.frame(5.0 / 60.0);
+        assert_eq!(rt.state.open_menu, None);
+        assert_eq!(rt.state.doc.machine.tape_count(), 2);
+
+        // Open Help menu -> About dialog -> close it.
+        let (hx, hy) = rt.find("menu-help").unwrap();
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(6.0 / 60.0);
+        assert_eq!(rt.state.open_menu, Some(MenuId::Help));
+
+        let (abx, aby) = rt.find("mi-about").unwrap();
+        rt.pointer_down(abx, aby);
+        rt.pointer_up(abx, aby);
+        rt.frame(7.0 / 60.0);
+        assert!(rt.state.show_about_modal);
+        assert!(rt.find("about-dialog").is_some());
+
+        let (okx, oky) = rt.find("about-ok").unwrap();
+        rt.pointer_down(okx, oky);
+        rt.pointer_up(okx, oky);
+        rt.frame(8.0 / 60.0);
+        assert!(!rt.state.show_about_modal);
+
+        // Clicking inside the workspace body dismisses an open menu.
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(9.0 / 60.0);
+        assert_eq!(rt.state.open_menu, Some(MenuId::File));
+
+        let (cx, cy) = rt.find("halta-graph-canvas").unwrap();
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(10.0 / 60.0);
+        assert_eq!(rt.state.open_menu, None);
     }
 }

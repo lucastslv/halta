@@ -1060,17 +1060,16 @@ fn open_context_menu(s: &mut HaltaState, local: Vec2) {
 fn render_context_menu(state: &HaltaState, menu: ContextMenuState) -> El {
     let max_x = (state.canvas.canvas_size.x - 196.0).max(8.0);
     let max_y = (state.canvas.canvas_size.y - 160.0).max(8.0);
-    let mut box_el = col()
-        .key("canvas-context-menu")
-        .role("menu")
-        .absolute(menu.screen_pos.x.min(max_x), menu.screen_pos.y.min(max_y))
-        .w(190.0)
-        .padding(4.0)
-        .gap(2.0)
-        .radius(6.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .modal(true, |s: &mut HaltaState| s.canvas.context_menu = None);
+    let mut box_el = theme::menu_popup(
+        col()
+            .key("canvas-context-menu")
+            .role("menu")
+            .absolute(menu.screen_pos.x.min(max_x), menu.screen_pos.y.min(max_y))
+            .w(196.0)
+            .padding(3.0)
+            .gap(1.0),
+    )
+    .modal(true, |s: &mut HaltaState| s.canvas.context_menu = None);
 
     match menu.target {
         ContextTarget::State(id) => {
@@ -1184,11 +1183,11 @@ fn menu_item(key: &'static str, label: &'static str, action: impl Fn(&mut HaltaS
     el().key(key)
         .role("menuitem")
         .w_full()
-        .h(28.0)
-        .px(10.0)
+        .h(24.0)
+        .px(8.0)
         .center_y()
-        .radius(4.0)
-        .hover(theme::hover_bg())
+        .radius(2.0)
+        .hover(theme::accent_blue_soft())
         .cursor(Cursor::Pointer)
         .on_press(action)
         .child(text(label).font(theme::FONT_LABEL).color(theme::text_primary()))

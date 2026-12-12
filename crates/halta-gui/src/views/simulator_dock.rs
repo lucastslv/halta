@@ -2,8 +2,9 @@
 //! live multi-tape view, NDTM frontier management, and computation trace strip.
 
 use halta::turing::{ConfigStatus, RunOutcome};
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
+use crate::icons;
 use crate::theme;
 use crate::views::app::HaltaState;
 use crate::views::tape_view::render_tapes;
@@ -27,42 +28,42 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
                 .center_y()
                 .child(text(lbl).font(theme::FONT_LABEL).color(theme::text_secondary()))
                 .child(
-                    row()
-                        .key(format!("sim-tape-box-{idx}"))
-                        .w(156.0)
-                        .h(28.0)
-                        .px(8.0)
-                        .center_y()
-                        .radius(4.0)
-                        .fill(theme::panel_bg())
-                        .border(1.0, theme::border_color())
-                        .clip_rounded(4.0)
-                        .child(
-                            text_input(edit, theme::FONT_MONO)
-                                .key(format!("sim-tape-input-{idx}"))
-                                .label(format!("Entrada da fita {}", idx + 1))
-                                .placeholder("vazio = □", theme::text_muted())
-                                .color(theme::text_primary())
-                                .caret(theme::accent_blue(), theme::accent_blue_soft())
-                                .single_line()
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .on_edit(move |s: &mut HaltaState| &mut s.sim.tape_inputs[idx])
-                                .on_submit(|s: &mut HaltaState, _: &mut Tx| {
-                                    s.sim.start_or_reset(&s.doc.machine, &s.doc.sim_config);
-                                }),
-                        ),
+                    theme::sunken_input(
+                        row()
+                            .key(format!("sim-tape-box-{idx}"))
+                            .w(156.0)
+                            .h(24.0)
+                            .px(7.0)
+                            .center_y()
+                            .clip_rounded(2.0),
+                    )
+                    .child(
+                        text_input(edit, theme::FONT_MONO)
+                            .key(format!("sim-tape-input-{idx}"))
+                            .label(format!("Entrada da fita {}", idx + 1))
+                            .placeholder("vazio = □", theme::text_muted())
+                            .color(theme::text_primary())
+                            .caret(theme::accent_blue(), theme::accent_blue_soft())
+                            .single_line()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .on_edit(move |s: &mut HaltaState| &mut s.sim.tape_inputs[idx])
+                            .on_submit(|s: &mut HaltaState, _: &mut Tx| {
+                                s.sim.start_or_reset(&s.doc.machine, &s.doc.sim_config);
+                            }),
+                    ),
                 ),
         );
     }
 
     let controls_row = row()
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
         .flex_wrap()
         .child(sim_btn(
             "sim-start",
+            &icons::RESET,
             if state.sim.session.is_some() {
                 "Resetar"
             } else {
@@ -75,6 +76,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         ))
         .child(sim_btn(
             "sim-step",
+            &icons::STEP,
             "Passo (F10)",
             true,
             |s: &mut HaltaState, _: &mut Tx| {
@@ -83,6 +85,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         ))
         .child(sim_btn(
             "sim-play",
+            if is_playing { &icons::PAUSE } else { &icons::PLAY },
             if is_playing { "Pausar" } else { "Play" },
             is_playing,
             |s: &mut HaltaState, tx: &mut Tx| {
@@ -97,12 +100,14 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         ))
         .child(sim_btn(
             "sim-fast",
+            &icons::FAST_FORWARD,
             "Fast Run",
             false,
             |s: &mut HaltaState, _: &mut Tx| {
                 s.sim.run_fast_now(&s.doc.machine, &s.doc.sim_config);
             },
         ))
+        .child(theme::v_groove(18.0))
         .child(speed_pill("spd-fast", "150ms", step_delay_ms == 150, 150))
         .child(speed_pill("spd-med", "400ms", step_delay_ms == 400, 400))
         .child(speed_pill("spd-slow", "900ms", step_delay_ms == 900, 900));
@@ -111,14 +116,16 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
 
     let top_bar = row()
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(10.0)
+        .px(10.0)
+        .py(5.0)
+        .gap(8.0)
         .justify_between()
         .center_y()
         .flex_wrap()
-        .fill(theme::chrome_bg())
-        .child(row().gap(10.0).center_y().flex_wrap().child(inputs_row).child(controls_row))
+        .fill(theme::toolbar_bottom())
+        .gradient(theme::toolbar_top(), theme::toolbar_bottom())
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::bevel_light())
+        .child(row().gap(8.0).center_y().flex_wrap().child(inputs_row).child(controls_row))
         .child(status_pill);
 
     // 2. Main dock content: left = tapes + trace, right = NDTM frontier
@@ -176,7 +183,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         .h(state.dock_height)
         .fill(theme::panel_bg())
         .child(top_bar)
-        .child(el().w_full().h(1.0).fill(theme::border_color()))
+        .child(theme::h_groove())
         .child(body)
 }
 
@@ -239,9 +246,9 @@ fn render_status_pill(state: &HaltaState) -> El {
         )
     };
 
-    el().px(10.0)
-        .py(4.0)
-        .radius(4.0)
+    el().px(8.0)
+        .py(3.0)
+        .radius(2.0)
         .fill(bg)
         .border(1.0, fg)
         .child(text(label).font(theme::FONT_SMALL).color(fg))
@@ -274,10 +281,10 @@ fn render_trace_strip(
         let bg = if is_selected {
             theme::accent_blue()
         } else {
-            theme::subtle_bg()
+            theme::surface_white()
         };
         let fg = if is_selected {
-            theme::panel_bg()
+            theme::titlebar_fg()
         } else {
             theme::text_primary()
         };
@@ -286,9 +293,9 @@ fn render_trace_strip(
                 .role("button")
                 .px(6.0)
                 .py(2.0)
-                .radius(4.0)
+                .radius(2.0)
                 .fill(bg)
-                .border(1.0, theme::border_color())
+                .border(1.0, if is_selected { theme::titlebar_border() } else { theme::border_color() })
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut HaltaState| {
                     let next = if idx + 1 == total { None } else { Some(idx) };
@@ -357,14 +364,14 @@ fn render_frontier_panel(
             .key(format!("frontier-{id}"))
             .w_full()
             .px(6.0)
-            .py(4.0)
-            .radius(4.0)
+            .py(3.0)
+            .radius(2.0)
             .justify_between()
             .center_y()
             .fill(if is_sel {
                 theme::accent_blue_soft()
             } else {
-                theme::subtle_bg()
+                theme::surface_white()
             })
             .border(
                 1.0,
@@ -388,8 +395,9 @@ fn render_frontier_panel(
                     .child(
                         el().px(4.0)
                             .py(1.0)
-                            .radius(3.0)
+                            .radius(2.0)
                             .fill(badge_bg)
+                            .border(1.0, badge_fg)
                             .child(text(badge_txt).font(theme::FONT_BADGE).color(badge_fg)),
                     ),
             )
@@ -399,23 +407,29 @@ fn render_frontier_panel(
     }
 
     col()
-        .w(240.0)
+        .w(244.0)
         .h_full()
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(theme::subtle_bg())
-        .border(1.0, theme::border_light())
+        .radius(2.0)
+        .fill(theme::chrome_light())
+        .border(1.0, theme::border_color())
         .child(
-            text(format!("Fronteira NDTM ({})", frontier.len()))
-                .font(theme::FONT_SMALL)
-                .color(theme::text_secondary()),
+            el().w_full()
+                .px(8.0)
+                .py(4.0)
+                .fill(theme::chrome_bg())
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme::border_light())
+                .child(
+                    text(format!("Fronteira NDTM ({})", frontier.len()))
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_primary()),
+                ),
         )
         .child(
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .padding(6.0)
                 .scroll(ScrollSpec::default())
                 .child(list),
         )
@@ -423,67 +437,46 @@ fn render_frontier_panel(
 
 fn sim_btn(
     key: &'static str,
+    svg: &'static Icon,
     label: &'static str,
     primary: bool,
     action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
+    let fg = if primary {
+        theme::titlebar_fg()
+    } else {
+        theme::text_primary()
+    };
+    let base = el()
+        .key(key)
         .role("button")
-        .h(28.0)
-        .px(10.0)
+        .h(24.0)
+        .px(8.0)
         .center()
-        .radius(4.0)
-        .fill(if primary {
-            theme::accent_blue()
-        } else {
-            theme::panel_bg()
-        })
-        .border(
-            1.0,
-            if primary {
-                theme::accent_blue()
-            } else {
-                theme::border_color()
-            },
-        )
-        .hover(if primary {
-            theme::sim_active_stroke()
-        } else {
-            theme::hover_bg()
-        })
         .cursor(Cursor::Pointer)
         .on_press(action)
         .child(
-            text(label)
-                .font(theme::FONT_LABEL)
-                .color(if primary {
-                    theme::panel_bg()
-                } else {
-                    theme::text_primary()
-                }),
-        )
+            row()
+                .gap(5.0)
+                .center()
+                .child(icon(svg, 12.0).color(fg))
+                .child(text(label).font(theme::FONT_LABEL).color(fg)),
+        );
+
+    if primary {
+        theme::primary_surface(base).hover(theme::sim_active_stroke())
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
 }
 
 fn speed_pill(key: &'static str, label: &'static str, active: bool, ms: u64) -> El {
-    el().key(key)
+    let base = el()
+        .key(key)
         .role("button")
-        .h(24.0)
+        .h(22.0)
         .px(6.0)
         .center()
-        .radius(4.0)
-        .fill(if active {
-            theme::accent_blue_soft()
-        } else {
-            theme::panel_bg()
-        })
-        .border(
-            1.0,
-            if active {
-                theme::accent_blue()
-            } else {
-                theme::border_color()
-            },
-        )
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut HaltaState| s.sim.set_step_delay_ms(ms))
         .child(
@@ -494,19 +487,23 @@ fn speed_pill(key: &'static str, label: &'static str, active: bool, ms: u64) -> 
                 } else {
                     theme::text_secondary()
                 }),
-        )
+        );
+    if active {
+        theme::pressed_surface(base)
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
 }
 
 fn mini_action_btn(key: String, label: &'static str, action: impl Fn(&mut HaltaState) + 'static) -> El {
-    el().key(key)
-        .role("button")
-        .size(20.0, 20.0)
-        .center()
-        .radius(3.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .hover(theme::hover_bg())
-        .cursor(Cursor::Pointer)
-        .on_press(action)
-        .child(text(label).font(theme::FONT_BADGE).color(theme::text_primary()))
+    theme::raised_surface(
+        el().key(key)
+            .role("button")
+            .size(19.0, 19.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(action)
+            .child(text(label).font(theme::FONT_BADGE).color(theme::text_primary())),
+    )
+    .hover(theme::chrome_light())
 }

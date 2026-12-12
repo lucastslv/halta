@@ -229,7 +229,11 @@ pub fn inspector_panel_view(state: &HaltaState) -> El {
     let tabs = row()
         .key("insp-tabs")
         .w_full()
-        .fill(theme::chrome_bg())
+        .pt(4.0)
+        .px(4.0)
+        .gap(2.0)
+        .fill(theme::chrome_dark())
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border_color())
         .child(tab_btn("tab-insp", "Inspetor", InspectorTab::Inspector, active_tab))
         .child(tab_btn("tab-analysis", "Análise", InspectorTab::Analysis, active_tab))
         .child(tab_btn("tab-config", "Config", InspectorTab::Config, active_tab))
@@ -248,14 +252,13 @@ pub fn inspector_panel_view(state: &HaltaState) -> El {
         .h_full()
         .fill(theme::panel_bg())
         .child(tabs)
-        .child(el().w_full().h(1.0).fill(theme::border_color()))
         .child(
             col()
                 .key("insp-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(12.0)
+                .padding(10.0)
                 .scroll(ScrollSpec::default())
                 .child(body),
         )
@@ -268,21 +271,12 @@ fn tab_btn(
     active_tab: InspectorTab,
 ) -> El {
     let is_active = tab == active_tab;
-    el().key(key)
+    let mut t = col()
+        .key(key)
         .role("tab")
         .grow(1.0)
-        .h(32.0)
-        .center()
-        .fill(if is_active {
-            theme::panel_bg()
-        } else {
-            theme::chrome_bg()
-        })
-        .hover(if is_active {
-            theme::panel_bg()
-        } else {
-            theme::hover_bg()
-        })
+        .h(26.0)
+        .corners([2.0, 2.0, 0.0, 0.0])
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut HaltaState| {
             s.inspector.tab = tab;
@@ -290,16 +284,35 @@ fn tab_btn(
             if tab == InspectorTab::Config {
                 s.inspector.sync_config_inputs(&s.doc);
             }
-        })
-        .child(
-            text(label)
-                .font(theme::FONT_SMALL)
-                .color(if is_active {
-                    theme::accent_blue()
-                } else {
-                    theme::text_secondary()
-                }),
-        )
+        });
+
+    if is_active {
+        t = t
+            .fill(theme::panel_bg())
+            .border_sides([1.0, 1.0, 0.0, 1.0], theme::border_color())
+            .child(el().w_full().h(2.0).fill(theme::accent_blue()))
+            .child(
+                el().w_full().grow(1.0).center().child(
+                    text(label)
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_primary()),
+                ),
+            );
+    } else {
+        t = t
+            .fill(theme::chrome_bg())
+            .border_sides([1.0, 1.0, 0.0, 1.0], theme::border_light())
+            .hover(theme::chrome_light())
+            .child(
+                el().w_full().grow(1.0).center().child(
+                    text(label)
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_secondary()),
+                ),
+            );
+    }
+
+    t
 }
 
 // ---------------------------------------------------------------------------
@@ -336,44 +349,35 @@ fn render_empty_selection(state: &HaltaState) -> El {
         .key("insp-empty")
         .w_full()
         .gap(10.0)
-        .child(section_title("Nenhuma seleção"))
         .child(
-            text("Clique em um estado, rótulo de transição ou nota no canvas para editar suas propriedades.")
+            text("Selecione um estado, rótulo de transição ou nota no canvas para editar suas propriedades.")
                 .font(theme::FONT_BODY)
                 .color(theme::text_secondary())
                 .wrap(),
         )
-        .child(
+        .child(group_box(
+            "Resumo da Máquina",
             col()
                 .w_full()
-                .padding(10.0)
-                .gap(6.0)
-                .radius(6.0)
-                .fill(theme::subtle_bg())
-                .border(1.0, theme::border_light())
-                .child(section_title("Resumo da Máquina"))
+                .gap(5.0)
                 .child(kv_row("Fitas", format!("{}", m.tape_count())))
                 .child(kv_row("Estados", format!("{}", m.state_count())))
                 .child(kv_row("Transições", format!("{}", m.transitions().len())))
                 .child(kv_row("Inicial", init_name.to_string()))
                 .child(kv_row("Finais", finals_str)),
-        )
-        .child(
+        ))
+        .child(group_box(
+            "Atalhos Rápidos",
             col()
                 .w_full()
-                .padding(10.0)
                 .gap(4.0)
-                .radius(6.0)
-                .fill(theme::subtle_bg())
-                .border(1.0, theme::border_light())
-                .child(section_title("Atalhos Rápidos"))
                 .child(hint_line("V — Selecionar / Arrastar / Pan"))
                 .child(hint_line("S — Adicionar Estado"))
                 .child(hint_line("T — Criar Transição (clique ou arraste)"))
                 .child(hint_line("N — Adicionar Nota"))
                 .child(hint_line("D / Del — Apagar seleção"))
                 .child(hint_line("F10 — Avançar passo na simulação")),
-        )
+        ))
 }
 
 fn render_state_editor(state: &HaltaState, id: StateId) -> El {
@@ -419,10 +423,10 @@ fn render_state_editor(state: &HaltaState, id: StateId) -> El {
                 el().key(format!("insp-out-{idx}"))
                     .role("button")
                     .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .radius(4.0)
-                    .fill(theme::subtle_bg())
+                    .px(7.0)
+                    .py(4.0)
+                    .radius(2.0)
+                    .fill(theme::surface_white())
                     .border(1.0, theme::border_light())
                     .hover(theme::accent_blue_soft())
                     .cursor(Cursor::Pointer)
@@ -526,7 +530,7 @@ fn render_state_editor(state: &HaltaState, id: StateId) -> El {
         form = form.child(error_banner(err));
     }
 
-    form.child(el().w_full().h(1.0).fill(theme::border_light()))
+    form.child(theme::h_groove())
         .child(section_title("Transições de saída"))
         .child(out_list)
 }
@@ -559,91 +563,86 @@ fn render_transition_editor(state: &HaltaState, idx: usize) -> El {
             .copied()
             .unwrap_or(Direction::Right);
 
-        let tape_card = col()
-            .key(format!("insp-tr-tape-{idx}-{t}"))
-            .w_full()
-            .padding(8.0)
-            .gap(6.0)
-            .radius(6.0)
-            .fill(theme::subtle_bg())
-            .border(1.0, theme::border_light())
-            .child(
-                text(if tape_count > 1 {
-                    format!("Fita {}", t + 1)
-                } else {
-                    "Regra da Fita".to_string()
-                })
-                .font(theme::FONT_SMALL)
-                .color(theme::text_primary()),
-            )
-            // Read row
-            .child(field_label("Ler (vazio = □, ~ = qualquer, !c, a,b}x)"))
-            .child(
-                row()
-                    .w_full()
-                    .gap(4.0)
-                    .center_y()
-                    .child(
-                        single_line_field(
-                            format!("insp-tr-r-{idx}-{t}"),
-                            format!("Ler fita {}", t + 1),
-                            read_edit,
-                            "□",
-                            move |s: &mut HaltaState| &mut s.inspector.trans_reads[t],
-                            move |s: &mut HaltaState, _: &mut Tx| apply_transition_edits(s, idx),
+        let tape_title = if tape_count > 1 {
+            format!("Fita {}", t + 1)
+        } else {
+            "Regra da Fita".to_string()
+        };
+        let tape_card = group_box(
+            &tape_title,
+            col()
+                .key(format!("insp-tr-tape-{idx}-{t}"))
+                .w_full()
+                .gap(6.0)
+                // Read row
+                .child(field_label("Ler (vazio = □, ~ = qualquer, !c, a,b}x)"))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            single_line_field(
+                                format!("insp-tr-r-{idx}-{t}"),
+                                format!("Ler fita {}", t + 1),
+                                read_edit,
+                                "□",
+                                move |s: &mut HaltaState| &mut s.inspector.trans_reads[t],
+                                move |s: &mut HaltaState, _: &mut Tx| apply_transition_edits(s, idx),
+                            )
+                            .grow(1.0),
                         )
-                        .grow(1.0),
-                    )
-                    .child(quick_sym_btn(format!("qr-blk-{t}"), "□", move |s: &mut HaltaState| {
-                        s.inspector.trans_reads[t] = TextEdit::new("");
-                    }))
-                    .child(quick_sym_btn(format!("qr-wld-{t}"), "~", move |s: &mut HaltaState| {
-                        s.inspector.trans_reads[t] = TextEdit::new("~");
-                    }))
-                    .child(quick_sym_btn(format!("qr-neg-{t}"), "!", move |s: &mut HaltaState| {
-                        s.inspector.trans_reads[t] = TextEdit::new("!");
-                    })),
-            )
-            // Write row
-            .child(field_label("Escrever (vazio = □, ~ = manter)"))
-            .child(
-                row()
-                    .w_full()
-                    .gap(4.0)
-                    .center_y()
-                    .child(
-                        single_line_field(
-                            format!("insp-tr-w-{idx}-{t}"),
-                            format!("Escrever fita {}", t + 1),
-                            write_edit,
-                            "□",
-                            move |s: &mut HaltaState| &mut s.inspector.trans_writes[t],
-                            move |s: &mut HaltaState, _: &mut Tx| apply_transition_edits(s, idx),
+                        .child(quick_sym_btn(format!("qr-blk-{t}"), "□", move |s: &mut HaltaState| {
+                            s.inspector.trans_reads[t] = TextEdit::new("");
+                        }))
+                        .child(quick_sym_btn(format!("qr-wld-{t}"), "~", move |s: &mut HaltaState| {
+                            s.inspector.trans_reads[t] = TextEdit::new("~");
+                        }))
+                        .child(quick_sym_btn(format!("qr-neg-{t}"), "!", move |s: &mut HaltaState| {
+                            s.inspector.trans_reads[t] = TextEdit::new("!");
+                        })),
+                )
+                // Write row
+                .child(field_label("Escrever (vazio = □, ~ = manter)"))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            single_line_field(
+                                format!("insp-tr-w-{idx}-{t}"),
+                                format!("Escrever fita {}", t + 1),
+                                write_edit,
+                                "□",
+                                move |s: &mut HaltaState| &mut s.inspector.trans_writes[t],
+                                move |s: &mut HaltaState, _: &mut Tx| apply_transition_edits(s, idx),
+                            )
+                            .grow(1.0),
                         )
-                        .grow(1.0),
-                    )
-                    .child(quick_sym_btn(format!("qw-blk-{t}"), "□", move |s: &mut HaltaState| {
-                        s.inspector.trans_writes[t] = TextEdit::new("");
-                    }))
-                    .child(quick_sym_btn(format!("qw-kep-{t}"), "~", move |s: &mut HaltaState| {
-                        s.inspector.trans_writes[t] = TextEdit::new("~");
-                    })),
-            )
-            // Direction row
-            .child(field_label("Movimento da cabeça"))
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(dir_btn(format!("qd-l-{t}"), "L", dir == Direction::Left, move |s| {
-                        s.inspector.trans_dirs[t] = Direction::Left;
-                    }))
-                    .child(dir_btn(format!("qd-s-{t}"), "S", dir == Direction::Stay, move |s| {
-                        s.inspector.trans_dirs[t] = Direction::Stay;
-                    }))
-                    .child(dir_btn(format!("qd-r-{t}"), "R", dir == Direction::Right, move |s| {
-                        s.inspector.trans_dirs[t] = Direction::Right;
-                    })),
-            );
+                        .child(quick_sym_btn(format!("qw-blk-{t}"), "□", move |s: &mut HaltaState| {
+                            s.inspector.trans_writes[t] = TextEdit::new("");
+                        }))
+                        .child(quick_sym_btn(format!("qw-kep-{t}"), "~", move |s: &mut HaltaState| {
+                            s.inspector.trans_writes[t] = TextEdit::new("~");
+                        })),
+                )
+                // Direction row
+                .child(field_label("Movimento da cabeça"))
+                .child(
+                    row()
+                        .gap(4.0)
+                        .child(dir_btn(format!("qd-l-{t}"), "L", dir == Direction::Left, move |s| {
+                            s.inspector.trans_dirs[t] = Direction::Left;
+                        }))
+                        .child(dir_btn(format!("qd-s-{t}"), "S", dir == Direction::Stay, move |s| {
+                            s.inspector.trans_dirs[t] = Direction::Stay;
+                        }))
+                        .child(dir_btn(format!("qd-r-{t}"), "R", dir == Direction::Right, move |s| {
+                            s.inspector.trans_dirs[t] = Direction::Right;
+                        })),
+                ),
+        );
 
         form = form.child(tape_card);
     }
@@ -724,9 +723,9 @@ fn render_analysis_tab(state: &HaltaState) -> El {
     let validation_card = match &state.doc.validation {
         Ok(()) => col()
             .w_full()
-            .padding(10.0)
-            .gap(4.0)
-            .radius(6.0)
+            .padding(8.0)
+            .gap(3.0)
+            .radius(2.0)
             .fill(theme::success_bg())
             .border(1.0, theme::success_fg())
             .child(
@@ -741,9 +740,9 @@ fn render_analysis_tab(state: &HaltaState) -> El {
             ),
         Err(err) => col()
             .w_full()
-            .padding(10.0)
-            .gap(4.0)
-            .radius(6.0)
+            .padding(8.0)
+            .gap(3.0)
+            .radius(2.0)
             .fill(theme::danger_bg())
             .border(1.0, theme::danger_fg())
             .child(
@@ -830,9 +829,9 @@ fn render_state_chip_card(
             chips = chips.child(
                 el().key(format!("{key}-{id}"))
                     .role("button")
-                    .px(7.0)
-                    .py(3.0)
-                    .radius(4.0)
+                    .px(6.0)
+                    .py(2.0)
+                    .radius(2.0)
                     .fill(bg)
                     .border(1.0, fg)
                     .cursor(Cursor::Pointer)
@@ -844,20 +843,7 @@ fn render_state_chip_card(
         }
     }
 
-    col()
-        .key(key)
-        .w_full()
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(theme::subtle_bg())
-        .border(1.0, theme::border_light())
-        .child(
-            text(format!("{title} ({})", ids.len()))
-                .font(theme::FONT_SMALL)
-                .color(theme::text_primary()),
-        )
-        .child(chips)
+    group_box(&format!("{title} ({})", ids.len()), chips.key(key))
 }
 
 // ---------------------------------------------------------------------------
@@ -938,7 +924,7 @@ fn render_config_tab(state: &HaltaState) -> El {
                 s.batch.clear_results();
             },
         ))
-        .child(el().w_full().h(1.0).fill(theme::border_light()))
+        .child(theme::h_groove())
         .child(section_title("Limites de Execução"))
         .child(
             col()
@@ -1029,13 +1015,13 @@ fn render_trace_tab(state: &HaltaState) -> El {
                 .key(format!("insp-trace-row-{idx}"))
                 .role("button")
                 .w_full()
-                .padding(7.0)
+                .padding(6.0)
                 .gap(3.0)
-                .radius(5.0)
+                .radius(2.0)
                 .fill(if is_selected {
                     theme::accent_blue_soft()
                 } else {
-                    theme::subtle_bg()
+                    theme::surface_white()
                 })
                 .border(
                     1.0,
@@ -1063,8 +1049,9 @@ fn render_trace_tab(state: &HaltaState) -> El {
                         .child(
                             el().px(5.0)
                                 .py(1.0)
-                                .radius(3.0)
+                                .radius(2.0)
                                 .fill(st_bg)
+                                .border(1.0, st_fg)
                                 .child(text(st_txt).font(theme::FONT_BADGE).color(st_fg)),
                         ),
                 )
@@ -1081,8 +1068,29 @@ fn render_trace_tab(state: &HaltaState) -> El {
 }
 
 // ---------------------------------------------------------------------------
-// Reusable Inspector UI Primitives
+// Reusable Classic Desktop Inspector UI Primitives
 // ---------------------------------------------------------------------------
+
+fn group_box(title: &str, body: El) -> El {
+    col()
+        .w_full()
+        .radius(2.0)
+        .fill(theme::chrome_light())
+        .border(1.0, theme::border_color())
+        .child(
+            el().w_full()
+                .px(8.0)
+                .py(4.0)
+                .fill(theme::chrome_bg())
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme::border_light())
+                .child(
+                    text(title.to_string())
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_primary()),
+                ),
+        )
+        .child(col().w_full().padding(8.0).child(body))
+}
 
 fn section_title(label: &str) -> El {
     text(label.to_string())
@@ -1119,30 +1127,29 @@ fn single_line_field(
     on_submit: impl Fn(&mut HaltaState, &mut Tx) + 'static,
 ) -> El {
     let key = key.into();
-    row()
-        .key(format!("{key}-box"))
-        .w_full()
-        .h(28.0)
-        .px(8.0)
-        .center_y()
-        .radius(4.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .clip_rounded(4.0)
-        .child(
-            text_input(edit, theme::FONT_MONO)
-                .key(key)
-                .label(label)
-                .placeholder(placeholder, theme::text_muted())
-                .color(theme::text_primary())
-                .caret(theme::accent_blue(), theme::accent_blue_soft())
-                .single_line()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .on_edit(lens)
-                .on_submit(on_submit),
-        )
+    theme::sunken_input(
+        row()
+            .key(format!("{key}-box"))
+            .w_full()
+            .h(26.0)
+            .px(7.0)
+            .center_y()
+            .clip_rounded(2.0),
+    )
+    .child(
+        text_input(edit, theme::FONT_MONO)
+            .key(key)
+            .label(label)
+            .placeholder(placeholder, theme::text_muted())
+            .color(theme::text_primary())
+            .caret(theme::accent_blue(), theme::accent_blue_soft())
+            .single_line()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .on_edit(lens)
+            .on_submit(on_submit),
+    )
 }
 
 fn quick_sym_btn(
@@ -1150,17 +1157,16 @@ fn quick_sym_btn(
     label: &'static str,
     action: impl Fn(&mut HaltaState) + 'static,
 ) -> El {
-    el().key(key)
-        .role("button")
-        .size(26.0, 26.0)
-        .center()
-        .radius(4.0)
-        .fill(theme::panel_bg())
-        .border(1.0, theme::border_color())
-        .hover(theme::accent_blue_soft())
-        .cursor(Cursor::Pointer)
-        .on_press(action)
-        .child(text(label).font(theme::FONT_MONO).color(theme::text_primary()))
+    theme::raised_surface(
+        el().key(key)
+            .role("button")
+            .size(24.0, 24.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(action)
+            .child(text(label).font(theme::FONT_MONO).color(theme::text_primary())),
+    )
+    .hover(theme::chrome_light())
 }
 
 fn dir_btn(
@@ -1169,36 +1175,28 @@ fn dir_btn(
     active: bool,
     action: impl Fn(&mut HaltaState) + 'static,
 ) -> El {
-    el().key(key)
+    let base = el()
+        .key(key)
         .role("button")
         .h(24.0)
         .px(12.0)
         .center()
-        .radius(4.0)
-        .fill(if active {
-            theme::accent_blue()
-        } else {
-            theme::panel_bg()
-        })
-        .border(
-            1.0,
-            if active {
-                theme::accent_blue()
-            } else {
-                theme::border_color()
-            },
-        )
         .cursor(Cursor::Pointer)
         .on_press(action)
         .child(
             text(label)
                 .font(theme::FONT_SMALL)
                 .color(if active {
-                    theme::panel_bg()
+                    theme::titlebar_fg()
                 } else {
                     theme::text_primary()
                 }),
-        )
+        );
+    if active {
+        theme::primary_surface(base)
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
 }
 
 fn toggle_chip(
@@ -1207,41 +1205,39 @@ fn toggle_chip(
     active: bool,
     action: impl Fn(&mut HaltaState) + 'static,
 ) -> El {
-    el().key(key)
+    let base = row()
+        .key(key)
         .role("switch")
         .checked(active)
-        .h(26.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .fill(if active {
-            theme::accent_blue_soft()
-        } else {
-            theme::subtle_bg()
-        })
-        .border(
-            1.0,
-            if active {
-                theme::accent_blue()
-            } else {
-                theme::border_color()
-            },
-        )
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
         .cursor(Cursor::Pointer)
         .on_press(action)
+        .child(classic_checkbox_box(active))
         .child(
-            text(if active {
-                format!("✓ {label}")
-            } else {
-                label.to_string()
-            })
-            .font(theme::FONT_SMALL)
-            .color(if active {
-                theme::accent_blue()
-            } else {
-                theme::text_primary()
-            }),
-        )
+            text(label)
+                .font(theme::FONT_SMALL)
+                .color(if active {
+                    theme::accent_blue()
+                } else {
+                    theme::text_primary()
+                }),
+        );
+    if active {
+        theme::pressed_surface(base)
+    } else {
+        theme::raised_surface(base).hover(theme::chrome_light())
+    }
+}
+
+fn classic_checkbox_box(checked: bool) -> El {
+    theme::sunken_input(el().size(13.0, 13.0).center()).child(
+        text(if checked { "✓" } else { "" })
+            .font(theme::FONT_BADGE)
+            .color(theme::accent_blue()),
+    )
 }
 
 fn config_toggle_row(
@@ -1255,32 +1251,18 @@ fn config_toggle_row(
         .role("switch")
         .checked(active)
         .w_full()
-        .px(8.0)
-        .py(6.0)
-        .justify_between()
+        .px(7.0)
+        .py(5.0)
+        .gap(8.0)
         .center_y()
-        .radius(5.0)
-        .fill(theme::subtle_bg())
+        .radius(2.0)
+        .fill(theme::chrome_light())
         .border(1.0, theme::border_light())
         .hover(theme::hover_bg())
         .cursor(Cursor::Pointer)
         .on_press(action)
+        .child(classic_checkbox_box(active))
         .child(text(label).font(theme::FONT_SMALL).color(theme::text_primary()))
-        .child(
-            el().px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .fill(if active {
-                    theme::accent_blue()
-                } else {
-                    theme::border_color()
-                })
-                .child(
-                    text(if active { "ON" } else { "OFF" })
-                        .font(theme::FONT_BADGE)
-                        .color(theme::panel_bg()),
-                ),
-        )
 }
 
 fn primary_btn(
@@ -1288,18 +1270,18 @@ fn primary_btn(
     label: &'static str,
     action: impl Fn(&mut HaltaState) + 'static,
 ) -> El {
-    el().key(key)
-        .role("button")
-        .grow(1.0)
-        .h(28.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .fill(theme::accent_blue())
-        .hover(theme::sim_active_stroke())
-        .cursor(Cursor::Pointer)
-        .on_press(action)
-        .child(text(label).font(theme::FONT_LABEL).color(theme::panel_bg()))
+    theme::primary_surface(
+        el().key(key)
+            .role("button")
+            .grow(1.0)
+            .h(26.0)
+            .px(10.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(action)
+            .child(text(label).font(theme::FONT_LABEL).color(theme::titlebar_fg())),
+    )
+    .hover(theme::sim_active_stroke())
 }
 
 fn danger_btn(
@@ -1309,12 +1291,13 @@ fn danger_btn(
 ) -> El {
     el().key(key)
         .role("button")
-        .h(28.0)
+        .h(26.0)
         .px(10.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .fill(theme::danger_bg())
         .border(1.0, theme::danger_fg())
+        .hover(theme::sim_rejected_fill())
         .cursor(Cursor::Pointer)
         .on_press(action)
         .child(text(label).font(theme::FONT_LABEL).color(theme::danger_fg()))
@@ -1323,8 +1306,8 @@ fn danger_btn(
 fn error_banner(msg: &str) -> El {
     el().key("insp-error")
         .w_full()
-        .padding(8.0)
-        .radius(4.0)
+        .padding(7.0)
+        .radius(2.0)
         .fill(theme::danger_bg())
         .border(1.0, theme::danger_fg())
         .child(
