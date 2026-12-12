@@ -1,24 +1,38 @@
 //! Interactive GPU-accelerated vector canvas for editing and visualizing
-//! Turing Machine state graphs in classic academic JFLAP style.
+//! Turing Machine state graphs in classic academic JFLAP style using Rune.
+//!
+//! Performance architecture:
+//! - Pan and zoom drive `Live<[f32; 2]>` (`live_offset`) and `Live<f32>` (`live_scale`)
+//!   with `Tx::live_only()`, so panning and zooming run 100% on the GPU with zero `view()`
+//!   rebuilds, zero Taffy layouts, zero text re-shaping, and zero lag between states and labels.
+//! - States are native GPU SDF circles (`el().radius(STATE_RADIUS)`) with their label directly
+//!   inside, eliminating per-frame CPU polygon tessellation.
+//! - Edge groups and world-space Bézier `Shape` geometry are memoized by `(doc.version,
+//!   selected_pair, sim_transition)` so static topology never re-tessellates on idle frames.
 
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::collections::HashSet;
 
-use gpui_kit::{prelude::FluentBuilder as _, *};
 use halta::turing::{
     BLANK, ConfigStatus, Direction, Note, ReadPattern, StateId, TapeOperation, Transition,
     TuringMachine, WriteAction,
 };
+use rune::{
+    Color, Cursor, Drag, El, LineCap, Live, LiveText, Path, Phase, PointerButton, Shape,
+    TextStyle, Tx, WheelEvent, canvas, col, el, text,
+};
 
 use crate::canvas::geometry::{
-    FINAL_INNER_RADIUS, NOTE_LINE_HEIGHT, NOTE_PADDING, STATE_RADIUS, Vec2, Viewport,
-    compute_edge_groups, control_point_through, hit_test_edge_curve, hit_test_note, hit_test_state,
+    EdgeGroup, FINAL_INNER_RADIUS, NOTE_PADDING, STATE_RADIUS, Vec2, Viewport, compute_edge_groups,
+    control_point_through, hit_test_edge_curve, hit_test_note, hit_test_state,
     hit_test_transition_label, initial_state_triangle, note_bounds,
 };
-use crate::state::document::{DocumentEvent, DocumentStore};
-use crate::state::simulation::SimulationController;
 use crate::theme;
+use crate::views::app::HaltaState;
+
+/// Zoom threshold below which non-selected/non-active transition labels and state subtitles
+/// are culled (LOD) to keep large multi-tape machines responsive when zoomed out.
+pub const EDGE_LABEL_MIN_ZOOM: f32 = 0.48;
 
 /// Active canvas interaction tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,13 +54,6 @@ pub enum Selection {
     Note(usize),
 }
 
-/// Events emitted by [`GraphCanvas`] to synchronize the inspector and shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CanvasEvent {
-    SelectionChanged(Selection),
-    TransitionCreated(usize),
-}
-
 #[derive(Debug, Clone, Copy)]
 enum DragState {
     Idle,
@@ -58,198 +65,113 @@ enum DragState {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum ContextTarget {
+pub enum ContextTarget {
     State(StateId),
     Transition(usize),
     Empty(Vec2),
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ContextMenuState {
-    screen_pos: Vec2,
-    target: ContextTarget,
+pub struct ContextMenuState {
+    pub screen_pos: Vec2,
+    pub target: ContextTarget,
 }
 
-/// Interactive GPUI view rendering the automaton graph and handling pointer gestures.
-pub struct GraphCanvas {
-    doc: Entity<DocumentStore>,
-    sim: Entity<SimulationController>,
-    focus_handle: FocusHandle,
+#[derive(Default)]
+struct GraphGeometryCache {
+    groups_version: u64,
+    groups: Vec<EdgeGroup>,
+    shape_key: Option<(u64, Option<(StateId, StateId)>, Option<usize>)>,
+    /// World-space bounding origin `[min_x, min_y, width, height]` for the edges `Shape`.
+    shape_bounds: [f32; 4],
+    shape: Shape,
+}
+
+/// Pure canvas interaction, viewport, live camera bindings, and geometry cache.
+pub struct CanvasState {
     pub viewport: Viewport,
+    pub live_pan: Live<[f32; 2]>,
+    pub live_zoom: Live<f32>,
+    pub live_zoom_label: LiveText,
     pub tool: EditorTool,
     pub selection: Selection,
-    pub cursor_world: Option<Vec2>,
     drag: DragState,
-    pending_transition_from: Option<StateId>,
-    context_menu: Option<ContextMenuState>,
-    last_bounds: Rc<Cell<Bounds<Pixels>>>,
-    needs_initial_fit: bool,
-    _doc_sub: Subscription,
-    _sim_sub: Subscription,
+    pub pending_transition_from: Option<StateId>,
+    pub context_menu: Option<ContextMenuState>,
+    pub canvas_size: Vec2,
+    pub needs_initial_fit: bool,
+    last_detail_labels: bool,
+    cache: RefCell<GraphGeometryCache>,
 }
 
-impl EventEmitter<CanvasEvent> for GraphCanvas {}
-
-impl GraphCanvas {
-    pub fn new(
-        doc: Entity<DocumentStore>,
-        sim: Entity<SimulationController>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let _doc_sub = cx.subscribe(&doc, |this, _doc, event, cx| {
-            match event {
-                DocumentEvent::DocumentReplaced => {
-                    this.selection = Selection::None;
-                    this.drag = DragState::Idle;
-                    this.pending_transition_from = None;
-                    this.context_menu = None;
-                    this.needs_initial_fit = true;
-                    cx.emit(CanvasEvent::SelectionChanged(Selection::None));
-                }
-                DocumentEvent::MachineChanged => {
-                    this.reconcile_selection(cx);
-                }
-                DocumentEvent::ConfigChanged => {}
-            }
-            cx.notify();
-        });
-
-        let _sim_sub = cx.observe(&sim, |_this, _sim, cx| {
-            cx.notify();
-        });
-
+impl Default for CanvasState {
+    fn default() -> Self {
+        let viewport = Viewport::default();
         Self {
-            doc,
-            sim,
-            focus_handle: cx.focus_handle(),
-            viewport: Viewport::default(),
+            live_pan: Live::new([viewport.offset.x, viewport.offset.y]),
+            live_zoom: Live::new(viewport.zoom),
+            live_zoom_label: LiveText::new(format_zoom_pct(viewport.zoom)),
+            last_detail_labels: viewport.zoom >= EDGE_LABEL_MIN_ZOOM,
+            viewport,
             tool: EditorTool::Select,
             selection: Selection::None,
-            cursor_world: None,
             drag: DragState::Idle,
             pending_transition_from: None,
             context_menu: None,
-            last_bounds: Rc::new(Cell::new(Bounds::default())),
+            canvas_size: Vec2::new(1280.0, 740.0),
             needs_initial_fit: true,
-            _doc_sub,
-            _sim_sub,
+            cache: RefCell::new(GraphGeometryCache::default()),
+        }
+    }
+}
+
+fn format_zoom_pct(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.0).round() as i32)
+}
+
+impl CanvasState {
+    /// Whether detailed text labels (transition rules and state subtitles) should render at the
+    /// current zoom level.
+    pub fn show_detail_labels(&self) -> bool {
+        self.viewport.zoom >= EDGE_LABEL_MIN_ZOOM
+    }
+
+    pub fn sync_live_camera(&self) {
+        self.live_pan
+            .set([self.viewport.offset.x, self.viewport.offset.y]);
+        self.live_zoom.set(self.viewport.zoom);
+        self.live_zoom_label.set(format_zoom_pct(self.viewport.zoom));
+    }
+
+    /// Pushes updated camera coordinates to live GPU bindings, triggering a single instant view
+    /// rebuild only when zoom crosses the LOD threshold (`EDGE_LABEL_MIN_ZOOM`).
+    pub fn apply_camera_tx(&mut self, tx: &mut Tx) {
+        self.sync_live_camera();
+        let detail_now = self.show_detail_labels();
+        if detail_now != self.last_detail_labels {
+            self.last_detail_labels = detail_now;
+            tx.instant();
+        } else {
+            tx.live_only();
         }
     }
 
-    pub fn set_tool(&mut self, tool: EditorTool, cx: &mut Context<Self>) {
-        self.tool = tool;
+    pub fn invalidate_geometry_cache(&self) {
+        let mut c = self.cache.borrow_mut();
+        c.groups_version = 0;
+        c.shape_key = None;
+    }
+
+    pub fn on_document_replaced(&mut self) {
+        self.selection = Selection::None;
         self.drag = DragState::Idle;
         self.pending_transition_from = None;
         self.context_menu = None;
-        cx.notify();
+        self.needs_initial_fit = true;
+        self.invalidate_geometry_cache();
     }
 
-    pub fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if self.selection != selection {
-            self.selection = selection;
-            cx.emit(CanvasEvent::SelectionChanged(selection));
-            cx.notify();
-        }
-    }
-
-    pub fn focus_state(&mut self, id: StateId, cx: &mut Context<Self>) {
-        let pos = self
-            .doc
-            .read(cx)
-            .model
-            .machine
-            .state(id)
-            .and_then(|s| s.position);
-        if let Some(pos) = pos {
-            let bounds = self.last_bounds.get();
-            let w: f32 = bounds.size.width.into();
-            let h: f32 = bounds.size.height.into();
-            if w > 10.0 && h > 10.0 {
-                let p = Vec2::from_f64(pos);
-                self.viewport.offset = Vec2::new(
-                    w * 0.5 - p.x * self.viewport.zoom,
-                    h * 0.5 - p.y * self.viewport.zoom,
-                );
-            }
-            self.set_selection(Selection::State(id), cx);
-        }
-    }
-
-    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
-        let center = self.canvas_center_local();
-        self.viewport.zoom_at(center, 1.2);
-        cx.notify();
-    }
-
-    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
-        let center = self.canvas_center_local();
-        self.viewport.zoom_at(center, 1.0 / 1.2);
-        cx.notify();
-    }
-
-    pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
-        let center = self.canvas_center_local();
-        let factor = 1.0 / self.viewport.zoom;
-        self.viewport.zoom_at(center, factor);
-        cx.notify();
-    }
-
-    pub fn fit_to_content(&mut self, cx: &mut Context<Self>) {
-        let bounds = self.last_bounds.get();
-        let size = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
-        let machine = &self.doc.read(cx).model.machine;
-        self.viewport.fit_machine(machine, size);
-        cx.notify();
-    }
-
-    pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        match self.selection {
-            Selection::None => {}
-            Selection::State(id) => {
-                self.doc.update(cx, |store, cx| {
-                    store.mutate(cx, |m| {
-                        m.remove_state(id);
-                    });
-                });
-                self.set_selection(Selection::None, cx);
-            }
-            Selection::Transition(idx) => {
-                self.doc.update(cx, |store, cx| {
-                    store.mutate(cx, |m| {
-                        m.remove_transition(idx);
-                    });
-                });
-                self.set_selection(Selection::None, cx);
-            }
-            Selection::Note(idx) => {
-                self.doc.update(cx, |store, cx| {
-                    store.mutate(cx, |m| {
-                        m.remove_note(idx);
-                    });
-                });
-                self.set_selection(Selection::None, cx);
-            }
-        }
-    }
-
-    fn canvas_center_local(&self) -> Vec2 {
-        let b = self.last_bounds.get();
-        Vec2::new(
-            f32::from(b.size.width) * 0.5,
-            f32::from(b.size.height) * 0.5,
-        )
-    }
-
-    fn to_local_screen(&self, window_pos: Point<Pixels>) -> Vec2 {
-        let origin = self.last_bounds.get().origin;
-        Vec2::new(
-            f32::from(window_pos.x - origin.x),
-            f32::from(window_pos.y - origin.y),
-        )
-    }
-
-    fn reconcile_selection(&mut self, cx: &mut Context<Self>) {
-        let machine = &self.doc.read(cx).model.machine;
+    pub fn reconcile_selection(&mut self, machine: &TuringMachine) {
         let valid = match self.selection {
             Selection::None => true,
             Selection::State(id) => machine.state(id).is_some(),
@@ -258,733 +180,491 @@ impl GraphCanvas {
         };
         if !valid {
             self.selection = Selection::None;
-            cx.emit(CanvasEvent::SelectionChanged(Selection::None));
         }
     }
 
-    fn create_default_transition(&mut self, from: StateId, to: StateId, cx: &mut Context<Self>) {
-        let inserted_idx = self.doc.update(cx, |store, cx| {
-            store.mutate(cx, |m| {
-                let k = m.tape_count();
-                // Try a few sensible defaults so adding a second transition on the same
-                // pair doesn't collide with an existing rule.
-                let candidates = [
-                    (ReadPattern::Exact(BLANK), WriteAction::Literal(BLANK), Direction::Right),
-                    (ReadPattern::Exact('a'), WriteAction::Literal('a'), Direction::Right),
-                    (ReadPattern::Exact('b'), WriteAction::Literal('b'), Direction::Right),
-                    (ReadPattern::Exact('0'), WriteAction::Literal('0'), Direction::Right),
-                    (ReadPattern::Exact('1'), WriteAction::Literal('1'), Direction::Right),
-                    (ReadPattern::Wildcard, WriteAction::Keep, Direction::Stay),
-                    (ReadPattern::Not(BLANK), WriteAction::Keep, Direction::Right),
-                ];
-                for (read, write, dir) in candidates {
-                    let ops = vec![TapeOperation::new(read, write, dir); k];
-                    let tr = Transition::new(from, to, ops);
-                    if let Ok(true) = m.add_transition(tr) {
-                        return Some(m.transitions().len() - 1);
-                    }
-                }
-                None
-            })
-        });
-
-        if let Some(idx) = inserted_idx {
-            self.set_selection(Selection::Transition(idx), cx);
-            cx.emit(CanvasEvent::TransitionCreated(idx));
-        }
-    }
-
-    fn handle_left_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus_handle.focus(window, cx);
-        self.context_menu = None;
-        let local = self.to_local_screen(event.position);
-        let world = self.viewport.screen_to_world(local);
-        self.cursor_world = Some(world);
-
-        // Space/Shift/Alt pan shortcut or middle click
-        if event.modifiers.alt {
-            self.drag = DragState::Panning { last_screen: local };
-            cx.notify();
-            return;
-        }
-
-        let machine = self.doc.read(cx).model.machine.clone();
-        let groups = compute_edge_groups(&machine);
-        let hit_state = hit_test_state(world, &machine);
-        let hit_label = hit_test_transition_label(world, &groups);
-        let hit_note = hit_test_note(world, &machine);
-        let hit_edge = hit_test_edge_curve(world, &groups, 10.0 / self.viewport.zoom.max(0.5));
-
-        match self.tool {
-            EditorTool::AddState => {
-                if let Some(id) = hit_state {
-                    self.set_selection(Selection::State(id), cx);
-                } else {
-                    let new_id = self.doc.update(cx, |store, cx| {
-                        store.mutate(cx, |m| {
-                            let id = m.create_state_at(
-                                f64::from(world.x.round()),
-                                f64::from(world.y.round()),
-                            );
-                            if m.initial_state().is_none() {
-                                let _ = m.set_initial_state(id);
-                            }
-                            id
-                        })
-                    });
-                    self.set_selection(Selection::State(new_id), cx);
-                }
-            }
-            EditorTool::AddTransition => {
-                if let Some(state_id) = hit_state {
-                    if let Some(from_id) = self.pending_transition_from.take() {
-                        self.create_default_transition(from_id, state_id, cx);
-                    } else {
-                        self.drag = DragState::CreatingTransition {
-                            from: state_id,
-                            cursor_world: world,
-                        };
-                        self.pending_transition_from = Some(state_id);
-                        self.set_selection(Selection::State(state_id), cx);
-                    }
-                } else {
-                    self.pending_transition_from = None;
-                }
-            }
-            EditorTool::AddNote => {
-                let new_idx = self.doc.update(cx, |store, cx| {
-                    store.mutate(cx, |m| {
-                        m.add_note(Note {
-                            text: "Nova nota".to_string(),
-                            position: Some((
-                                f64::from(world.x.round()),
-                                f64::from(world.y.round()),
-                            )),
-                        });
-                        m.notes().len() - 1
-                    })
-                });
-                self.set_selection(Selection::Note(new_idx), cx);
-                self.tool = EditorTool::Select;
-            }
-            EditorTool::Delete => {
-                if let Some(id) = hit_state {
-                    self.doc.update(cx, |store, cx| {
-                        store.mutate(cx, |m| {
-                            m.remove_state(id);
-                        });
-                    });
-                    self.set_selection(Selection::None, cx);
-                } else if let Some(idx) = hit_label {
-                    self.doc.update(cx, |store, cx| {
-                        store.mutate(cx, |m| {
-                            m.remove_transition(idx);
-                        });
-                    });
-                    self.set_selection(Selection::None, cx);
-                } else if let Some(idx) = hit_note {
-                    self.doc.update(cx, |store, cx| {
-                        store.mutate(cx, |m| {
-                            m.remove_note(idx);
-                        });
-                    });
-                    self.set_selection(Selection::None, cx);
-                } else if let Some((_, _, idx)) = hit_edge {
-                    self.doc.update(cx, |store, cx| {
-                        store.mutate(cx, |m| {
-                            m.remove_transition(idx);
-                        });
-                    });
-                    self.set_selection(Selection::None, cx);
-                }
-            }
-            EditorTool::Select => {
-                if let Some(id) = hit_state {
-                    let state_pos = machine
-                        .state(id)
-                        .and_then(|s| s.position)
-                        .map(Vec2::from_f64)
-                        .unwrap_or(world);
-                    self.doc.update(cx, |store, _| store.begin_drag());
-                    self.drag = DragState::DraggingState {
-                        id,
-                        grab_offset: world.sub(state_pos),
-                    };
-                    self.set_selection(Selection::State(id), cx);
-                } else if let Some(idx) = hit_label {
-                    self.set_selection(Selection::Transition(idx), cx);
-                } else if let Some(idx) = hit_note {
-                    let note_pos = machine.notes()[idx]
-                        .position
-                        .map(Vec2::from_f64)
-                        .unwrap_or(world);
-                    self.doc.update(cx, |store, _| store.begin_drag());
-                    self.drag = DragState::DraggingNote {
-                        index: idx,
-                        grab_offset: world.sub(note_pos),
-                    };
-                    self.set_selection(Selection::Note(idx), cx);
-                } else if let Some((from, to, idx)) = hit_edge {
-                    self.doc.update(cx, |store, _| store.begin_drag());
-                    self.drag = DragState::DraggingControlPoint { from, to };
-                    self.set_selection(Selection::Transition(idx), cx);
-                } else {
-                    self.set_selection(Selection::None, cx);
-                    self.drag = DragState::Panning { last_screen: local };
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn handle_right_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        let local = self.to_local_screen(event.position);
-        let world = self.viewport.screen_to_world(local);
-        let machine = self.doc.read(cx).model.machine.clone();
-        let groups = compute_edge_groups(&machine);
-
-        let target = if let Some(id) = hit_test_state(world, &machine) {
-            self.set_selection(Selection::State(id), cx);
-            ContextTarget::State(id)
-        } else if let Some(idx) = hit_test_transition_label(world, &groups) {
-            self.set_selection(Selection::Transition(idx), cx);
-            ContextTarget::Transition(idx)
-        } else if let Some((_, _, idx)) =
-            hit_test_edge_curve(world, &groups, 10.0 / self.viewport.zoom.max(0.5))
-        {
-            self.set_selection(Selection::Transition(idx), cx);
-            ContextTarget::Transition(idx)
-        } else {
-            ContextTarget::Empty(world)
-        };
-
-        self.context_menu = Some(ContextMenuState {
-            screen_pos: local,
-            target,
-        });
-        cx.notify();
-    }
-
-    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let local = self.to_local_screen(event.position);
-        let world = self.viewport.screen_to_world(local);
-        self.cursor_world = Some(world);
-
-        match self.drag {
-            DragState::Idle => {}
-            DragState::Panning { last_screen } => {
-                let delta = local.sub(last_screen);
-                self.viewport.offset = self.viewport.offset.add(delta);
-                self.drag = DragState::Panning { last_screen: local };
-                cx.notify();
-            }
-            DragState::DraggingState { id, grab_offset } => {
-                let target = world.sub(grab_offset);
-                self.doc.update(cx, |store, cx| {
-                    store.drag_mutate(cx, |m| {
-                        if let Some(s) = m.state_mut(id) {
-                            s.position = Some((
-                                f64::from(target.x.round()),
-                                f64::from(target.y.round()),
-                            ));
-                        }
-                    });
-                });
-            }
-            DragState::DraggingNote { index, grab_offset } => {
-                let target = world.sub(grab_offset);
-                self.doc.update(cx, |store, cx| {
-                    store.drag_mutate(cx, |m| {
-                        if let Some(note) = m.notes_mut().get_mut(index) {
-                            note.position = Some((
-                                f64::from(target.x.round()),
-                                f64::from(target.y.round()),
-                            ));
-                        }
-                    });
-                });
-            }
-            DragState::DraggingControlPoint { from, to } => {
-                self.doc.update(cx, |store, cx| {
-                    store.drag_mutate(cx, |m| {
-                        let Some(p_from) = m.state(from).and_then(|s| s.position).map(Vec2::from_f64)
-                        else {
-                            return;
-                        };
-                        let Some(p_to) = m.state(to).and_then(|s| s.position).map(Vec2::from_f64)
-                        else {
-                            return;
-                        };
-                        let ctrl = if from == to {
-                            world
-                        } else {
-                            control_point_through(p_from, p_to, world)
-                        };
-                        let ctrl_f64 = (f64::from(ctrl.x.round()), f64::from(ctrl.y.round()));
-                        for idx in 0..m.transitions().len() {
-                            if let Some(tr) = m.transition_mut(idx)
-                                && tr.from == from && tr.to == to {
-                                    tr.control_point = Some(ctrl_f64);
-                                }
-                        }
-                    });
-                });
-            }
-            DragState::CreatingTransition { from, .. } => {
-                self.drag = DragState::CreatingTransition {
-                    from,
-                    cursor_world: world,
-                };
-                cx.notify();
-            }
-        }
-    }
-
-    fn handle_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        let local = self.to_local_screen(event.position);
-        let world = self.viewport.screen_to_world(local);
-
-        match self.drag {
-            DragState::DraggingState { .. }
-            | DragState::DraggingNote { .. }
-            | DragState::DraggingControlPoint { .. } => {
-                self.doc.update(cx, |store, cx| store.end_drag(cx));
-            }
-            DragState::CreatingTransition { from, .. } => {
-                let target_state = {
-                    let machine = &self.doc.read(cx).model.machine;
-                    hit_test_state(world, machine)
-                };
-                if let Some(to) = target_state {
-                    // Only complete immediately if dragged onto a different state or dragged far enough for self-loop.
-                    let from_pos = self
-                        .doc
-                        .read(cx)
-                        .model
-                        .machine
-                        .state(from)
-                        .and_then(|s| s.position)
-                        .map(Vec2::from_f64);
-                    let dragged_far = from_pos.is_some_and(|p| p.distance(world) > 10.0);
-                    if to != from || dragged_far {
-                        self.pending_transition_from = None;
-                        self.create_default_transition(from, to, cx);
-                    }
-                }
-            }
-            DragState::Panning { .. } | DragState::Idle => {}
-        }
-
+    pub fn set_tool(&mut self, tool: EditorTool) {
+        self.tool = tool;
+        self.pending_transition_from = None;
         self.drag = DragState::Idle;
-        cx.notify();
+        self.context_menu = None;
     }
 
-    fn handle_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let local = self.to_local_screen(event.position);
-        let delta_y = match event.delta {
-            ScrollDelta::Lines(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 36.0,
-        };
-        if delta_y.abs() > 1e-4 {
-            let factor = if delta_y > 0.0 { 1.12 } else { 1.0 / 1.12 };
-            self.viewport.zoom_at(local, factor);
-            cx.notify();
+    pub fn zoom_by(&mut self, factor: f32) {
+        let anchor = Vec2::new(self.canvas_size.x * 0.5, self.canvas_size.y * 0.5);
+        self.viewport.zoom_at(anchor, factor);
+        self.sync_live_camera();
+    }
+
+    pub fn reset_zoom(&mut self) {
+        self.viewport.zoom = 1.0;
+        self.viewport.offset = Vec2::new(40.0, 40.0);
+        self.sync_live_camera();
+    }
+
+    pub fn fit_to_machine(&mut self, machine: &TuringMachine) {
+        if self.canvas_size.x > 40.0 && self.canvas_size.y > 40.0 {
+            self.viewport.fit_machine(machine, self.canvas_size);
+            self.needs_initial_fit = false;
+            self.last_detail_labels = self.show_detail_labels();
+            self.sync_live_camera();
         }
     }
 
-    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.context_menu?;
-        let machine = &self.doc.read(cx).model.machine;
-
-        let mut items: Vec<AnyElement> = Vec::new();
-        match menu.target {
-            ContextTarget::State(id) => {
-                let is_initial = machine.initial_state() == Some(id);
-                let is_final = machine.is_final(id);
-                let state_name = machine.state_name(id).unwrap_or("estado").to_string();
-
-                items.push(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text_secondary())
-                        .child(format!("Estado {state_name}"))
-                        .into_any_element(),
-                );
-                items.push(context_menu_item(
-                    "ctx-toggle-initial",
-                    if is_initial {
-                        "Remover Estado Inicial"
-                    } else {
-                        "Definir como Inicial"
-                    },
-                    cx.listener(move |this, _, _, cx| {
-                        this.doc.update(cx, |store, cx| {
-                            store.mutate(cx, |m| {
-                                if m.initial_state() == Some(id) {
-                                    m.clear_initial_state();
-                                } else {
-                                    let _ = m.set_initial_state(id);
-                                }
-                            });
-                        });
-                        this.context_menu = None;
-                        cx.notify();
-                    }),
-                ));
-                items.push(context_menu_item(
-                    "ctx-toggle-final",
-                    if is_final {
-                        "Remover Estado Final"
-                    } else {
-                        "Marcar como Final"
-                    },
-                    cx.listener(move |this, _, _, cx| {
-                        this.doc.update(cx, |store, cx| {
-                            store.mutate(cx, |m| {
-                                if m.is_final(id) {
-                                    m.remove_final_state(id);
-                                } else {
-                                    let _ = m.add_final_state(id);
-                                }
-                            });
-                        });
-                        this.context_menu = None;
-                        cx.notify();
-                    }),
-                ));
-                items.push(context_menu_item(
-                    "ctx-add-self-loop",
-                    "Adicionar Self-Loop",
-                    cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.create_default_transition(id, id, cx);
-                    }),
-                ));
-                items.push(context_menu_danger_item(
-                    "ctx-del-state",
-                    "Remover Estado",
-                    cx.listener(move |this, _, _, cx| {
-                        this.doc.update(cx, |store, cx| {
-                            store.mutate(cx, |m| {
-                                m.remove_state(id);
-                            });
-                        });
-                        this.selection = Selection::None;
-                        this.context_menu = None;
-                        cx.emit(CanvasEvent::SelectionChanged(Selection::None));
-                        cx.notify();
-                    }),
-                ));
-            }
-            ContextTarget::Transition(idx) => {
-                if let Some(tr) = machine.transitions().get(idx) {
-                    let from = tr.from;
-                    let to = tr.to;
-                    items.push(context_menu_item(
-                        "ctx-reset-curve",
-                        "Endireitar Curva",
-                        cx.listener(move |this, _, _, cx| {
-                            this.doc.update(cx, |store, cx| {
-                                store.mutate(cx, |m| {
-                                    for i in 0..m.transitions().len() {
-                                        if let Some(t) = m.transition_mut(i)
-                                            && t.from == from && t.to == to {
-                                                t.control_point = None;
-                                            }
-                                    }
-                                });
-                            });
-                            this.context_menu = None;
-                            cx.notify();
-                        }),
-                    ));
-                    items.push(context_menu_danger_item(
-                        "ctx-del-trans",
-                        "Remover Transição",
-                        cx.listener(move |this, _, _, cx| {
-                            this.doc.update(cx, |store, cx| {
-                                store.mutate(cx, |m| {
-                                    m.remove_transition(idx);
-                                });
-                            });
-                            this.selection = Selection::None;
-                            this.context_menu = None;
-                            cx.emit(CanvasEvent::SelectionChanged(Selection::None));
-                            cx.notify();
-                        }),
-                    ));
-                }
-            }
-            ContextTarget::Empty(world) => {
-                items.push(context_menu_item(
-                    "ctx-new-state",
-                    "Criar Estado Aqui",
-                    cx.listener(move |this, _, _, cx| {
-                        let new_id = this.doc.update(cx, |store, cx| {
-                            store.mutate(cx, |m| {
-                                let id = m.create_state_at(
-                                    f64::from(world.x.round()),
-                                    f64::from(world.y.round()),
-                                );
-                                if m.initial_state().is_none() {
-                                    let _ = m.set_initial_state(id);
-                                }
-                                id
-                            })
-                        });
-                        this.context_menu = None;
-                        this.set_selection(Selection::State(new_id), cx);
-                    }),
-                ));
-                items.push(context_menu_item(
-                    "ctx-new-note",
-                    "Criar Nota Aqui",
-                    cx.listener(move |this, _, _, cx| {
-                        let idx = this.doc.update(cx, |store, cx| {
-                            store.mutate(cx, |m| {
-                                m.add_note(Note {
-                                    text: "Nova nota".to_string(),
-                                    position: Some((
-                                        f64::from(world.x.round()),
-                                        f64::from(world.y.round()),
-                                    )),
-                                });
-                                m.notes().len() - 1
-                            })
-                        });
-                        this.context_menu = None;
-                        this.set_selection(Selection::Note(idx), cx);
-                    }),
-                ));
-                items.push(context_menu_item(
-                    "ctx-fit",
-                    "Enquadrar Grafo",
-                    cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.fit_to_content(cx);
-                    }),
-                ));
-            }
-        }
-
-        Some(
-            div()
-                .absolute()
-                .left(px(menu.screen_pos.x))
-                .top(px(menu.screen_pos.y))
-                .min_w(px(176.0))
-                .bg(theme::panel_bg())
-                .border_1()
-                .border_color(theme::border_color())
-                .rounded_md()
-                .shadow_md()
-                .py_1()
-                .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .children(items)
-                .into_any_element(),
-        )
-    }
-}
-
-impl Render for GraphCanvas {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store = self.doc.read(cx);
-        let machine = store.model.machine.clone();
-        let show_analysis = store.show_analysis_overlays;
-        let nd_states: HashSet<StateId> = store
-            .model
-            .analysis
-            .nondeterministic_states
-            .iter()
-            .copied()
-            .collect();
-        let unreachable_states: HashSet<StateId> = store
-            .model
-            .analysis
-            .unreachable_states
-            .iter()
-            .copied()
-            .collect();
-        let useless_states: HashSet<StateId> = store
-            .model
-            .analysis
-            .useless_states
-            .iter()
-            .copied()
-            .collect();
-
-        let sim = self.sim.read(cx);
-        let sim_state_highlights = sim.state_highlights();
-        let sim_transition_highlight = sim.highlighted_transition();
-
-        // Perform auto-fit once on initial render or after loading a new document.
-        if self.needs_initial_fit {
-            let b = self.last_bounds.get();
-            let w: f32 = b.size.width.into();
-            let h: f32 = b.size.height.into();
-            if w > 50.0 && h > 50.0 {
-                self.viewport.fit_machine(&machine, Vec2::new(w, h));
-                self.needs_initial_fit = false;
-            }
-        }
-
-        let viewport = self.viewport;
-        let selection = self.selection;
-        let drag_preview = match self.drag {
-            DragState::CreatingTransition { from, cursor_world } => Some((from, cursor_world)),
-            _ => None,
-        };
-        let pending_from = self.pending_transition_from;
-        let bounds_cell = self.last_bounds.clone();
-
-        let cursor_style = match (self.tool, self.drag) {
-            (_, DragState::Panning { .. }) => CursorStyle::ClosedHand,
-            (EditorTool::Select, DragState::DraggingState { .. })
-            | (EditorTool::Select, DragState::DraggingNote { .. })
-            | (EditorTool::Select, DragState::DraggingControlPoint { .. }) => {
-                CursorStyle::ClosedHand
-            }
+    pub fn cursor(&self) -> Cursor {
+        match (self.tool, self.drag) {
+            (_, DragState::Panning { .. })
+            | (
+                EditorTool::Select,
+                DragState::DraggingState { .. }
+                | DragState::DraggingNote { .. }
+                | DragState::DraggingControlPoint { .. },
+            ) => Cursor::Grabbing,
             (EditorTool::AddState | EditorTool::AddTransition | EditorTool::AddNote, _) => {
-                CursorStyle::Crosshair
+                Cursor::Crosshair
             }
-            _ => CursorStyle::Arrow,
-        };
+            _ => Cursor::Default,
+        }
+    }
 
-        let context_menu = self.render_context_menu(cx);
+    fn ensure_groups(&self, version: u64, machine: &TuringMachine) {
+        let mut c = self.cache.borrow_mut();
+        if c.groups_version != version || version == 0 {
+            c.groups = compute_edge_groups(machine);
+            c.groups_version = version;
+            c.shape_key = None;
+        }
+    }
 
-        div()
-            .id("halta-graph-canvas")
-            .track_focus(&self.focus_handle)
-            .key_context("HaltaCanvas")
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(theme::canvas_bg())
-            .cursor(cursor_style)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev, window, cx| this.handle_left_mouse_down(ev, window, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.context_menu = None;
-                    let local = this.to_local_screen(ev.position);
-                    this.drag = DragState::Panning { last_screen: local };
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, ev, _, cx| this.handle_right_mouse_down(ev, cx)),
-            )
-            .on_mouse_move(cx.listener(|this, ev, _, cx| this.handle_mouse_move(ev, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev, _, cx| this.handle_mouse_up(ev, cx)),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, ev, _, cx| this.handle_mouse_up(ev, cx)),
-            )
-            .on_scroll(cx.listener(|this, ev, _, cx| this.handle_scroll(ev, cx)))
-            .child(
-                canvas(
-                    move |bounds, _window, _cx| {
-                        bounds_cell.set(bounds);
-                    },
-                    move |bounds, _, window, cx| {
-                        paint_graph(
-                            bounds,
-                            &machine,
-                            viewport,
-                            selection,
-                            drag_preview,
-                            pending_from,
-                            show_analysis,
-                            &nd_states,
-                            &unreachable_states,
-                            &useless_states,
-                            &sim_state_highlights,
-                            sim_transition_highlight,
-                            window,
-                            cx,
-                        );
-                    },
-                )
-                .size_full(),
-            )
-            .when_some(context_menu, |el, menu| el.child(menu))
+    fn ensure_edges_shape(
+        &self,
+        version: u64,
+        machine: &TuringMachine,
+        selected_pair: Option<(StateId, StateId)>,
+        sim_transition: Option<usize>,
+    ) -> ([f32; 4], Shape) {
+        self.ensure_groups(version, machine);
+        let key = (version, selected_pair, sim_transition);
+        let mut c = self.cache.borrow_mut();
+        if version != 0 && c.shape_key == Some(key) {
+            return (c.shape_bounds, c.shape.clone());
+        }
+
+        let (bounds, shape) =
+            build_world_edges_shape(machine, &c.groups, selected_pair, sim_transition);
+        c.shape_bounds = bounds;
+        c.shape = shape.clone();
+        c.shape_key = if version != 0 { Some(key) } else { None };
+        (bounds, shape)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_graph(
-    bounds: Bounds<Pixels>,
-    machine: &TuringMachine,
-    viewport: Viewport,
-    selection: Selection,
-    drag_preview: Option<(StateId, Vec2)>,
-    pending_from: Option<StateId>,
-    show_analysis: bool,
-    nd_states: &HashSet<StateId>,
-    unreachable_states: &HashSet<StateId>,
-    useless_states: &HashSet<StateId>,
-    sim_state_highlights: &HashMap<StateId, ConfigStatus>,
-    sim_transition_highlight: Option<usize>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let origin = bounds.origin;
-    let to_win = |world: Vec2| -> Point<Pixels> {
-        let s = viewport.world_to_screen(world);
-        point(origin.x + px(s.x), origin.y + px(s.y))
-    };
+/// Renders the interactive graph canvas using a single GPU-transformed `world_layer`.
+pub fn graph_canvas_view(state: &HaltaState) -> El {
+    let machine = &state.doc.machine;
+    let doc_version = state.doc.version;
+    let selection = state.canvas.selection;
+    let show_analysis = state.show_analysis_overlays;
+    let nd_states: HashSet<StateId> = state
+        .doc
+        .analysis
+        .nondeterministic_states
+        .iter()
+        .copied()
+        .collect();
+    let unreachable_states: HashSet<StateId> = state
+        .doc
+        .analysis
+        .unreachable_states
+        .iter()
+        .copied()
+        .collect();
+    let useless_states: HashSet<StateId> = state
+        .doc
+        .analysis
+        .useless_states
+        .iter()
+        .copied()
+        .collect();
 
-    // 1. Subtle academic dot grid
-    paint_grid(bounds, viewport, window);
+    let sim_highlights = state.sim.state_highlights();
+    let sim_transition = state.sim.highlighted_transition();
 
-    // 2. Transitions (quadratic Bézier curves, arrowheads, and stacked labels)
-    let groups = compute_edge_groups(machine);
     let selected_pair = match selection {
         Selection::Transition(idx) => machine.transitions().get(idx).map(|t| (t.from, t.to)),
         _ => None,
     };
 
-    let base_font = Font {
-        family: ".SystemUIFont".into(),
-        features: FontFeatures::default(),
-        fallbacks: None,
-        weight: FontWeight::MEDIUM,
-        style: FontStyle::Normal,
+    // During continuous drag, doc.version doesn't bump until commit, so pass version=0 to bypass
+    // memoization only while actively dragging geometry.
+    let is_dragging_geom = matches!(
+        state.canvas.drag,
+        DragState::DraggingState { .. }
+            | DragState::DraggingNote { .. }
+            | DragState::DraggingControlPoint { .. }
+    );
+    let cache_version = if is_dragging_geom { 0 } else { doc_version };
+
+    let (edge_bounds, edges_shape) =
+        state
+            .canvas
+            .ensure_edges_shape(cache_version, machine, selected_pair, sim_transition);
+
+    let mut world_children: Vec<El> = Vec::with_capacity(
+        machine.states().count() * 2 + machine.transitions().len() + machine.notes().len() + 3,
+    );
+
+    // 1. World-space vector edges, arrowheads, and initial-state triangles
+    if edge_bounds[2] > 0.0 && edge_bounds[3] > 0.0 {
+        world_children.push(
+            canvas(edges_shape)
+                .key("world-edges")
+                .absolute(edge_bounds[0], edge_bounds[1])
+                .size(edge_bounds[2], edge_bounds[3])
+                .inert(),
+        );
+    }
+
+    // 2. Live transition creation preview line (only while dragging a new edge)
+    if let DragState::CreatingTransition { from, cursor_world } = state.canvas.drag
+        && let Some(st) = machine.state(from)
+        && let Some((fx, fy)) = st.position
+    {
+        let start = Vec2::new(fx as f32, fy as f32);
+        let dir = cursor_world.sub(start).normalize();
+        let p0 = start.add(dir.scale(STATE_RADIUS));
+        let min_x = p0.x.min(cursor_world.x) - 4.0;
+        let min_y = p0.y.min(cursor_world.y) - 4.0;
+        let w = (p0.x - cursor_world.x).abs() + 8.0;
+        let h = (p0.y - cursor_world.y).abs() + 8.0;
+        let preview = Shape::new().line(
+            [p0.x - min_x, p0.y - min_y],
+            [cursor_world.x - min_x, cursor_world.y - min_y],
+            1.8,
+            LineCap::Round,
+            theme::edge_preview_stroke(),
+        );
+        world_children.push(
+            canvas(preview)
+                .key("world-edge-preview")
+                .absolute(min_x, min_y)
+                .size(w, h)
+                .inert(),
+        );
+    }
+
+    // 3. Sticky notes (native GPU rounded rects in world coordinates)
+    let note_font = TextStyle::new(11.5, 400.0);
+    for (idx, note) in machine.notes().iter().enumerate() {
+        let Some(pos) = note.position else {
+            continue;
+        };
+        let rect = note_bounds(Vec2::from_f64(pos), &note.text);
+        let is_sel = selection == Selection::Note(idx);
+        let mut note_box = col()
+            .key(format!("note-{idx}"))
+            .absolute(rect.x, rect.y)
+            .size(rect.width, rect.height)
+            .padding(NOTE_PADDING)
+            .gap(2.0)
+            .radius(4.0)
+            .fill(theme::note_fill())
+            .border(
+                if is_sel { 2.0 } else { 1.1 },
+                if is_sel {
+                    theme::state_selected_ring()
+                } else {
+                    theme::note_stroke()
+                },
+            )
+            .inert();
+        for (li, line) in note.text.lines().enumerate() {
+            note_box = note_box.child(
+                text(line.to_string())
+                    .key(format!("note-l-{idx}-{li}"))
+                    .font(note_font)
+                    .color(theme::text_primary()),
+            );
+        }
+        world_children.push(note_box);
+    }
+
+    // 4. Transition labels (LOD: culled below EDGE_LABEL_MIN_ZOOM except selected / active)
+    let show_detail = state.canvas.show_detail_labels();
+    let selected_transition = match selection {
+        Selection::Transition(idx) => Some(idx),
+        _ => None,
     };
-    let mono_font = Font {
-        family: "monospace".into(),
-        features: FontFeatures::default(),
-        fallbacks: None,
-        weight: FontWeight::MEDIUM,
-        style: FontStyle::Normal,
+    let label_font = TextStyle::new(11.5, 500.0).mono();
+    {
+        let cache = state.canvas.cache.borrow();
+        for group in &cache.groups {
+            for label in &group.labels {
+                let is_sel = selected_transition == Some(label.transition_index);
+                let is_act = sim_transition == Some(label.transition_index);
+                if !show_detail && !is_sel && !is_act {
+                    continue;
+                }
+                let bg = if is_act {
+                    theme::label_active_bg()
+                } else if is_sel {
+                    theme::label_selected_bg()
+                } else {
+                    theme::label_bg()
+                };
+                let fg = if is_act {
+                    theme::success_fg()
+                } else if is_sel {
+                    theme::accent_blue()
+                } else {
+                    theme::text_primary()
+                };
+                let mut pill = el()
+                    .key(format!("t-lbl-{}", label.transition_index))
+                    .absolute(label.rect.x, label.rect.y)
+                    .size(label.rect.width.max(28.0), label.rect.height.max(16.0))
+                    .center()
+                    .radius(3.0)
+                    .fill(bg)
+                    .inert()
+                    .child(text(label.text.clone()).font(label_font).color(fg));
+                if is_sel || is_act {
+                    pill = pill.border(
+                        1.0,
+                        if is_act {
+                            theme::sim_accepted_stroke()
+                        } else {
+                            theme::accent_blue()
+                        },
+                    );
+                }
+                world_children.push(pill);
+            }
+        }
+    }
+
+    // 5. States: native GPU SDF circles with name directly centered inside (zero lag!)
+    let state_font = TextStyle::new(13.0, 600.0);
+    let sub_font = TextStyle::new(10.5, 500.0);
+    let badge_font = TextStyle::new(9.5, 600.0);
+    let d = STATE_RADIUS * 2.0;
+    let inner_d = FINAL_INNER_RADIUS * 2.0;
+    let pending_from = state.canvas.pending_transition_from;
+
+    for st in machine.states() {
+        let Some((wx, wy)) = st.position else {
+            continue;
+        };
+        let wx = wx as f32;
+        let wy = wy as f32;
+
+        let (fill_color, stroke_color) = if let Some(status) = sim_highlights.get(&st.id) {
+            match status {
+                ConfigStatus::Active => (theme::sim_active_fill(), theme::sim_active_stroke()),
+                ConfigStatus::Accepted => {
+                    (theme::sim_accepted_fill(), theme::sim_accepted_stroke())
+                }
+                ConfigStatus::Rejected => {
+                    (theme::sim_rejected_fill(), theme::sim_rejected_stroke())
+                }
+                ConfigStatus::Frozen => (theme::sim_frozen_fill(), theme::sim_frozen_stroke()),
+            }
+        } else {
+            let mut border = theme::state_stroke_default();
+            if show_analysis {
+                if useless_states.contains(&st.id) {
+                    border = theme::analysis_useless_color();
+                } else if unreachable_states.contains(&st.id) {
+                    border = theme::analysis_unreachable_color();
+                } else if nd_states.contains(&st.id) {
+                    border = theme::analysis_nd_color();
+                }
+            }
+            (theme::state_fill_default(), border)
+        };
+
+        let is_selected = selection == Selection::State(st.id) || pending_from == Some(st.id);
+
+        if is_selected {
+            let sel_r = STATE_RADIUS + 4.0;
+            world_children.push(
+                el().key(format!("st-sel-{}", st.id))
+                    .absolute(wx - sel_r, wy - sel_r)
+                    .size(sel_r * 2.0, sel_r * 2.0)
+                    .radius(sel_r)
+                    .border(2.2, theme::state_selected_ring())
+                    .inert(),
+            );
+        }
+
+        let name_el = text(st.name.clone())
+            .font(state_font)
+            .color(theme::text_primary());
+
+        let mut circle = el()
+            .key(format!("st-{}", st.id))
+            .absolute(wx - STATE_RADIUS, wy - STATE_RADIUS)
+            .size(d, d)
+            .radius(STATE_RADIUS)
+            .center()
+            .fill(fill_color)
+            .border(1.8, stroke_color)
+            .inert();
+
+        if machine.is_final(st.id) {
+            circle = circle.child(
+                el().size(inner_d, inner_d)
+                    .radius(FINAL_INNER_RADIUS)
+                    .center()
+                    .border(1.4, stroke_color)
+                    .inert()
+                    .child(name_el),
+            );
+        } else {
+            circle = circle.child(name_el);
+        }
+        world_children.push(circle);
+
+        if show_detail
+            && let Some(lbl) = st.label.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            let lw = (lbl.chars().count() as f32 * 6.5 + 12.0).max(36.0);
+            world_children.push(
+                el().key(format!("st-sub-{}", st.id))
+                    .absolute(wx - lw * 0.5, wy + STATE_RADIUS + 3.0)
+                    .size(lw, 16.0)
+                    .center()
+                    .radius(3.0)
+                    .fill(theme::label_bg())
+                    .inert()
+                    .child(text(lbl.to_string()).font(sub_font).color(theme::text_secondary())),
+            );
+        }
+
+        if show_analysis {
+            let badge: Option<(&'static str, Color, Color)> = if useless_states.contains(&st.id) {
+                Some(("Inútil", theme::danger_bg(), theme::danger_fg()))
+            } else if unreachable_states.contains(&st.id) {
+                Some(("Inalc.", theme::warning_bg(), theme::warning_fg()))
+            } else if nd_states.contains(&st.id) {
+                Some(("ND", theme::warning_bg(), theme::warning_fg()))
+            } else {
+                None
+            };
+            if let Some((btext, bg, fg)) = badge {
+                let bw = (btext.chars().count() as f32 * 6.0 + 10.0).max(24.0);
+                world_children.push(
+                    el().key(format!("st-badge-{}", st.id))
+                        .absolute(wx + STATE_RADIUS * 0.45, wy - STATE_RADIUS - 8.0)
+                        .size(bw, 15.0)
+                        .center()
+                        .radius(3.0)
+                        .fill(bg)
+                        .border(1.0, fg)
+                        .inert()
+                        .child(text(btext).font(badge_font).color(fg)),
+                );
+            }
+        }
+    }
+
+    // Single GPU-transformed world layer: live_offset + live_scale move everything atomically!
+    let world_layer = el()
+        .key("halta-world-layer")
+        .absolute(0.0, 0.0)
+        .size(1.0, 1.0)
+        .origin(0.0, 0.0)
+        .live_offset(&state.canvas.live_pan)
+        .live_scale(&state.canvas.live_zoom)
+        .inert()
+        .children(world_children);
+
+    let mut stage = el()
+        .key("halta-graph-canvas")
+        .w_full()
+        .h_full()
+        .fill(theme::canvas_bg())
+        .clip_soft(0.0)
+        .cursor(state.canvas.cursor())
+        .on_layout(|s: &mut HaltaState, rect: [f32; 4]| {
+            let w = rect[2].max(1.0);
+            let h = rect[3].max(1.0);
+            s.canvas.canvas_size = Vec2::new(w, h);
+            if s.canvas.needs_initial_fit && w > 50.0 && h > 50.0 {
+                s.canvas.fit_to_machine(&s.doc.machine);
+            }
+        })
+        .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
+        .on_drag(handle_canvas_drag)
+        .on_secondary_press_local(|s: &mut HaltaState, ev, _| {
+            open_context_menu(s, Vec2::new(ev.x, ev.y));
+        })
+        .on_wheel(handle_canvas_wheel)
+        .child(world_layer);
+
+    if let Some(menu) = state.canvas.context_menu {
+        stage = stage.child(render_context_menu(state, menu));
+    }
+
+    stage
+}
+
+/// Builds the world-space vector `Shape` for transitions, arrowheads, and initial-state triangles.
+/// Returns `([min_x, min_y, width, height], shape)` with coordinates shifted into `[0..w, 0..h]`.
+fn build_world_edges_shape(
+    machine: &TuringMachine,
+    groups: &[EdgeGroup],
+    selected_pair: Option<(StateId, StateId)>,
+    sim_transition: Option<usize>,
+) -> ([f32; 4], Shape) {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    let mut include_pt = |p: Vec2| {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
     };
 
-    for group in &groups {
+    for g in groups {
+        include_pt(g.curve.p0);
+        include_pt(g.curve.control);
+        include_pt(g.curve.p2);
+        for p in g.arrow_head {
+            include_pt(p);
+        }
+    }
+
+    if let Some(init_id) = machine.initial_state()
+        && let Some(st) = machine.state(init_id)
+        && let Some(pos) = st.position
+    {
+        for p in initial_state_triangle(Vec2::from_f64(pos)) {
+            include_pt(p);
+        }
+    }
+
+    if !min_x.is_finite() {
+        return ([0.0, 0.0, 0.0, 0.0], Shape::new());
+    }
+
+    let pad = 16.0;
+    min_x -= pad;
+    min_y -= pad;
+    let w = (max_x - min_x + pad).max(1.0);
+    let h = (max_y - min_y + pad).max(1.0);
+    let to_local = |p: Vec2| -> [f32; 2] { [p.x - min_x, p.y - min_y] };
+
+    let mut shape = Shape::new();
+
+    // 1. Quadratic Bézier transitions & filled arrowheads
+    for group in groups {
         let is_group_selected = selected_pair == Some((group.from, group.to));
-        let is_group_active = sim_transition_highlight.is_some_and(|hi| {
-            group
-                .labels
-                .iter()
-                .any(|label| label.transition_index == hi)
+        let is_group_active = sim_transition.is_some_and(|hi| {
+            group.labels.iter().any(|lbl| lbl.transition_index == hi)
         });
 
         let stroke_color = if is_group_active {
@@ -995,534 +675,521 @@ fn paint_graph(
             theme::edge_stroke_default()
         };
         let stroke_width = if is_group_active || is_group_selected {
-            2.4 * viewport.zoom.clamp(0.7, 1.5)
+            2.4
         } else {
-            1.65 * viewport.zoom.clamp(0.7, 1.5)
+            1.65
         };
 
-        let mut pb = PathBuilder::stroke(px(stroke_width));
-        pb.move_to(to_win(group.curve.p0));
-        pb.curve_to(to_win(group.curve.p2), to_win(group.curve.control));
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, stroke_color);
-        }
+        let curve_path = Path::new()
+            .move_to(to_local(group.curve.p0))
+            .quad_to(to_local(group.curve.control), to_local(group.curve.p2));
+        shape = shape.stroke_path(&curve_path, stroke_width, LineCap::Round, stroke_color);
 
-        // Filled arrowhead
-        let arrow_pts = [
-            to_win(group.arrow_head[0]),
-            to_win(group.arrow_head[1]),
-            to_win(group.arrow_head[2]),
-        ];
-        let mut arrow_pb = PathBuilder::fill();
-        arrow_pb.add_polygon(&arrow_pts, true);
-        if let Ok(path) = arrow_pb.build() {
-            window.paint_path(path, stroke_color);
-        }
-
-        // Draggable curve midpoint handle when selected
-        if is_group_selected {
-            let mid = to_win(group.curve.midpoint());
-            paint_circle_fill(mid, px(4.5), theme::panel_bg(), window);
-            paint_circle_stroke(mid, px(4.5), px(2.0), theme::edge_stroke_selected(), window);
-        }
-
-        // Stacked rule labels
-        let font_size = px((12.0 * viewport.zoom).clamp(8.5, 22.0));
-        for label in &group.labels {
-            let is_rule_selected = selection == Selection::Transition(label.transition_index);
-            let is_rule_active = sim_transition_highlight == Some(label.transition_index);
-
-            let top_left = to_win(Vec2::new(label.rect.x, label.rect.y));
-            let pill_size = size(
-                px(label.rect.width * viewport.zoom),
-                px(label.rect.height * viewport.zoom),
-            );
-            let pill_bounds = Bounds::new(top_left, pill_size);
-
-            let bg = if is_rule_active {
-                theme::label_active_bg()
-            } else if is_rule_selected {
-                theme::label_selected_bg()
-            } else {
-                theme::label_bg()
-            };
-            let border = if is_rule_active {
-                theme::sim_accepted_stroke()
-            } else if is_rule_selected {
-                theme::edge_stroke_selected()
-            } else {
-                theme::border_light()
-            };
-
-            window.paint_quad(PaintQuad {
-                bounds: pill_bounds,
-                corner_radii: Corners::all(px(3.5)),
-                background: bg.into(),
-                border_widths: Edges::all(px(if is_rule_selected || is_rule_active {
-                    1.25
-                } else {
-                    0.5
-                })),
-                border_color: border,
-                border_style: BorderStyle::Solid,
-            });
-
-            let text_color = if is_rule_active {
-                theme::sim_accepted_stroke()
-            } else if is_rule_selected {
-                theme::edge_stroke_selected()
-            } else {
-                theme::text_primary()
-            };
-            paint_centered_text(
-                &label.text,
-                point(
-                    pill_bounds.origin.x + pill_bounds.size.width * 0.5,
-                    pill_bounds.origin.y + pill_bounds.size.height * 0.5,
-                ),
-                font_size,
-                &mono_font,
-                text_color,
-                window,
-                cx,
-            );
-        }
-    }
-
-    // 3. Transition creation preview line
-    if let Some((from_id, cursor_world)) = drag_preview
-        && let Some(pos) = machine.state(from_id).and_then(|s| s.position) {
-            let start = to_win(Vec2::from_f64(pos));
-            let end = to_win(cursor_world);
-            let mut pb = PathBuilder::stroke(px(1.75)).dash_array(&[px(5.0), px(4.0)]);
-            pb.move_to(start);
-            pb.line_to(end);
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, theme::edge_preview_stroke());
-            }
-        }
-
-    // 4. Canvas notes (classic yellow sticky boxes)
-    let note_font_size = px((11.5 * viewport.zoom).clamp(8.5, 20.0));
-    for (idx, note) in machine.notes().iter().enumerate() {
-        let Some(pos) = note.position else {
-            continue;
-        };
-        let rect = note_bounds(Vec2::from_f64(pos), &note.text);
-        let top_left = to_win(Vec2::new(rect.x, rect.y));
-        let box_bounds = Bounds::new(
-            top_left,
-            size(
-                px(rect.width * viewport.zoom),
-                px(rect.height * viewport.zoom),
-            ),
-        );
-        let is_selected = selection == Selection::Note(idx);
-
-        window.paint_quad(PaintQuad {
-            bounds: box_bounds,
-            corner_radii: Corners::all(px(4.0)),
-            background: theme::note_fill().into(),
-            border_widths: Edges::all(px(if is_selected { 2.0 } else { 1.0 })),
-            border_color: if is_selected {
-                theme::state_selected_ring()
-            } else {
-                theme::note_stroke()
-            },
-            border_style: BorderStyle::Solid,
-        });
-
-        let pad = NOTE_PADDING * viewport.zoom;
-        let line_h = NOTE_LINE_HEIGHT * viewport.zoom;
-        let lines: Vec<&str> = if note.text.is_empty() {
-            vec!["Nota"]
-        } else {
-            note.text.lines().collect()
-        };
-        for (line_idx, line) in lines.iter().enumerate() {
-            paint_left_text(
-                line,
-                point(
-                    box_bounds.origin.x + px(pad),
-                    box_bounds.origin.y + px(pad + line_idx as f32 * line_h),
-                ),
-                note_font_size,
-                &base_font,
-                theme::text_primary(),
-                window,
-                cx,
-            );
-        }
-    }
-
-    // 5. States (classic JFLAP yellow circles, double ring for finals, triangle for initial)
-    let state_font_size = px((13.0 * viewport.zoom).clamp(9.0, 24.0));
-    let sublabel_font_size = px((10.5 * viewport.zoom).clamp(8.0, 18.0));
-    let badge_font_size = px((9.0 * viewport.zoom).clamp(7.0, 14.0));
-    let r_screen = px(STATE_RADIUS * viewport.zoom);
-    let r_inner = px(FINAL_INNER_RADIUS * viewport.zoom);
-
-    for state in machine.states() {
-        let Some(pos) = state.position else {
-            continue;
-        };
-        let center_world = Vec2::from_f64(pos);
-        let center = to_win(center_world);
-        let is_selected = selection == Selection::State(state.id);
-        let is_pending = pending_from == Some(state.id);
-        let is_initial = machine.initial_state() == Some(state.id);
-        let is_final = machine.is_final(state.id);
-
-        // Initial state left-pointing triangle
-        if is_initial {
-            let tri = initial_state_triangle(center_world);
-            let pts = [to_win(tri[0]), to_win(tri[1]), to_win(tri[2])];
-            let mut fill_pb = PathBuilder::fill();
-            fill_pb.add_polygon(&pts, true);
-            if let Ok(path) = fill_pb.build() {
-                window.paint_path(path, theme::initial_triangle_fill());
-            }
-            let mut stroke_pb = PathBuilder::stroke(px(1.6 * viewport.zoom.clamp(0.75, 1.4)));
-            stroke_pb.add_polygon(&pts, true);
-            if let Ok(path) = stroke_pb.build() {
-                window.paint_path(path, theme::state_stroke_default());
-            }
-        }
-
-        // Static analysis dashed ring if non-deterministic
-        let is_nd = show_analysis && nd_states.contains(&state.id);
-        let is_unreach = show_analysis && unreachable_states.contains(&state.id);
-        let is_useless = show_analysis && useless_states.contains(&state.id);
-        if is_nd {
-            paint_circle_stroke_dashed(
-                center,
-                px((STATE_RADIUS + 5.5) * viewport.zoom),
-                px(1.75),
-                theme::analysis_nd_color(),
-                window,
-            );
-        }
-
-        // Selection or pending-transition halo
-        if is_selected || is_pending {
-            paint_circle_stroke(
-                center,
-                px((STATE_RADIUS + 3.5) * viewport.zoom),
-                px(2.5),
-                theme::state_selected_ring(),
-                window,
-            );
-        }
-
-        // Fill & stroke determined by simulation highlight or default JFLAP yellow
-        let (fill_color, stroke_color, stroke_w) = match sim_state_highlights.get(&state.id) {
-            Some(ConfigStatus::Accepted) => {
-                (theme::sim_accepted_fill(), theme::sim_accepted_stroke(), 2.4)
-            }
-            Some(ConfigStatus::Active) => {
-                (theme::sim_active_fill(), theme::sim_active_stroke(), 2.4)
-            }
-            Some(ConfigStatus::Rejected) => {
-                (theme::sim_rejected_fill(), theme::sim_rejected_stroke(), 2.4)
-            }
-            Some(ConfigStatus::Frozen) => {
-                (theme::sim_frozen_fill(), theme::sim_frozen_stroke(), 2.2)
-            }
-            None => (
-                theme::state_fill_default(),
-                theme::state_stroke_default(),
-                1.75,
-            ),
-        };
-
-        paint_circle_fill(center, r_screen, fill_color, window);
-        paint_circle_stroke(
-            center,
-            r_screen,
-            px(stroke_w * viewport.zoom.clamp(0.75, 1.5)),
+        shape = shape.fill(
+            vec![
+                to_local(group.arrow_head[0]),
+                to_local(group.arrow_head[1]),
+                to_local(group.arrow_head[2]),
+            ],
             stroke_color,
-            window,
         );
+    }
 
-        if is_final {
-            paint_circle_stroke(
-                center,
-                r_inner,
-                px(1.4 * viewport.zoom.clamp(0.75, 1.5)),
-                stroke_color,
-                window,
-            );
-        }
-
-        // State name centered inside circle
-        paint_centered_text(
-            &state.name,
-            center,
-            state_font_size,
-            &base_font,
-            theme::text_primary(),
-            window,
-            cx,
+    // 2. Initial state triangle (JFLAP style)
+    if let Some(init_id) = machine.initial_state()
+        && let Some(st) = machine.state(init_id)
+        && let Some(pos) = st.position
+    {
+        let tri = initial_state_triangle(Vec2::from_f64(pos));
+        let pts = vec![to_local(tri[0]), to_local(tri[1]), to_local(tri[2])];
+        let tri_path = Path::new()
+            .move_to(pts[0])
+            .line_to(pts[1])
+            .line_to(pts[2])
+            .close();
+        shape = shape.fill(pts, theme::initial_triangle_fill());
+        shape = shape.stroke_path(
+            &tri_path,
+            1.5,
+            LineCap::Round,
+            theme::state_stroke_default(),
         );
+    }
 
-        // Optional state label below circle
-        if let Some(label) = &state.label
-            && !label.trim().is_empty() {
-                paint_centered_text(
-                    label.trim(),
-                    point(center.x, center.y + px((STATE_RADIUS + 13.0) * viewport.zoom)),
-                    sublabel_font_size,
-                    &base_font,
-                    theme::text_secondary(),
-                    window,
-                    cx,
-                );
+    ([min_x, min_y, w, h], shape)
+}
+
+// ---------------------------------------------------------------------------
+// Pointer & Wheel Handlers
+// ---------------------------------------------------------------------------
+
+fn handle_canvas_wheel(s: &mut HaltaState, ev: WheelEvent, tx: &mut Tx) -> bool {
+    if ev.dy.abs() < 1e-4 {
+        return false;
+    }
+    let factor = if ev.dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
+    s.canvas.viewport.zoom_at(Vec2::new(ev.x, ev.y), factor);
+    s.canvas.apply_camera_tx(tx);
+    true
+}
+
+fn handle_canvas_drag(s: &mut HaltaState, d: &mut Drag, tx: &mut Tx) {
+    let local = Vec2::new(d.x, d.y);
+    let world = s.canvas.viewport.screen_to_world(local);
+    let btn = tx.button();
+
+    // Middle or Secondary button drag always pans the canvas with zero view rebuilds.
+    if matches!(btn, PointerButton::Middle | PointerButton::Secondary) {
+        match d.phase {
+            Phase::Down => {
+                let had_menu = s.canvas.context_menu.take().is_some();
+                s.canvas.drag = DragState::Panning { last_screen: local };
+                if !had_menu {
+                    tx.live_only();
+                }
             }
-
-        // Static analysis indicator badges
-        if is_nd {
-            paint_badge(
-                "ND",
-                point(
-                    center.x + px((STATE_RADIUS - 2.0) * viewport.zoom),
-                    center.y - px((STATE_RADIUS - 2.0) * viewport.zoom),
-                ),
-                badge_font_size,
-                theme::analysis_nd_color(),
-                &base_font,
-                window,
-                cx,
-            );
+            Phase::Move => {
+                if let DragState::Panning { last_screen } = s.canvas.drag {
+                    let delta = local.sub(last_screen);
+                    s.canvas.viewport.offset = s.canvas.viewport.offset.add(delta);
+                    s.canvas.drag = DragState::Panning { last_screen: local };
+                    s.canvas.sync_live_camera();
+                    tx.live_only();
+                }
+            }
+            Phase::Up => {
+                s.canvas.drag = DragState::Idle;
+                tx.live_only();
+            }
         }
-        if is_unreach {
-            paint_badge(
-                "∅",
-                point(
-                    center.x + px((STATE_RADIUS - 2.0) * viewport.zoom),
-                    center.y + px((STATE_RADIUS - 2.0) * viewport.zoom),
-                ),
-                badge_font_size,
-                theme::analysis_unreachable_color(),
-                &base_font,
-                window,
-                cx,
-            );
-        } else if is_useless {
-            paint_badge(
-                "!",
-                point(
-                    center.x + px((STATE_RADIUS - 2.0) * viewport.zoom),
-                    center.y + px((STATE_RADIUS - 2.0) * viewport.zoom),
-                ),
-                badge_font_size,
-                theme::analysis_useless_color(),
-                &base_font,
-                window,
-                cx,
-            );
+        return;
+    }
+
+    match d.phase {
+        Phase::Down => {
+            s.canvas.context_menu = None;
+            handle_primary_down(s, local, world, tx);
+        }
+        Phase::Move => {
+            handle_primary_move(s, local, world, tx);
+        }
+        Phase::Up => {
+            handle_primary_up(s, world, tx);
         }
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, viewport: Viewport, window: &mut Window) {
-    let spacing = if viewport.zoom < 0.55 { 48.0 } else { 24.0 };
-    let w: f32 = bounds.size.width.into();
-    let h: f32 = bounds.size.height.into();
-    let top_left_w = viewport.screen_to_world(Vec2::new(0.0, 0.0));
-    let bot_right_w = viewport.screen_to_world(Vec2::new(w, h));
-
-    let start_x = (top_left_w.x / spacing).floor() as i32;
-    let end_x = (bot_right_w.x / spacing).ceil() as i32;
-    let start_y = (top_left_w.y / spacing).floor() as i32;
-    let end_y = (bot_right_w.y / spacing).ceil() as i32;
-
-    // Guard against huge dot counts on ultra-wide zoomed-out views.
-    if (end_x - start_x) * (end_y - start_y) > 4500 {
-        return;
+fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx) {
+    s.canvas.ensure_groups(s.doc.version, &s.doc.machine);
+    match s.canvas.tool {
+        EditorTool::AddState => {
+            let new_id = s
+                .doc
+                .mutate(|m| m.create_state_at(world.x as f64, world.y as f64));
+            s.on_machine_mutated();
+            s.select_entity(Selection::State(new_id));
+            s.set_notice(format!("Estado q{new_id} criado"), false);
+            tx.instant();
+        }
+        EditorTool::AddNote => {
+            let idx = s.doc.mutate(|m| {
+                m.add_note(Note {
+                    text: "Nova nota".to_string(),
+                    position: Some((world.x as f64, world.y as f64)),
+                });
+                m.notes().len() - 1
+            });
+            s.on_machine_mutated();
+            s.select_entity(Selection::Note(idx));
+            s.set_notice("Nota adicionada", false);
+            tx.instant();
+        }
+        EditorTool::Delete => {
+            let label_hit = if s.canvas.show_detail_labels() {
+                hit_test_transition_label(world, &s.canvas.cache.borrow().groups)
+            } else {
+                None
+            };
+            if let Some(id) = hit_test_state(world, &s.doc.machine) {
+                s.doc.mutate(|m| {
+                    let _ = m.remove_state(id);
+                });
+                s.on_machine_mutated();
+                s.set_notice(format!("Estado q{id} removido"), false);
+            } else if let Some(idx) = label_hit {
+                s.doc.mutate(|m| {
+                    let _ = m.remove_transition(idx);
+                });
+                s.on_machine_mutated();
+                s.set_notice("Transição removida", false);
+            } else if let Some(idx) = hit_test_note(world, &s.doc.machine) {
+                s.doc.mutate(|m| {
+                    let _ = m.remove_note(idx);
+                });
+                s.on_machine_mutated();
+                s.set_notice("Nota removida", false);
+            }
+            tx.instant();
+        }
+        EditorTool::AddTransition => {
+            if let Some(hit_id) = hit_test_state(world, &s.doc.machine) {
+                if let Some(from) = s.canvas.pending_transition_from.take() {
+                    create_default_transition(s, from, hit_id);
+                } else {
+                    s.canvas.pending_transition_from = Some(hit_id);
+                    s.canvas.drag = DragState::CreatingTransition {
+                        from: hit_id,
+                        cursor_world: world,
+                    };
+                }
+            } else {
+                s.canvas.pending_transition_from = None;
+                s.canvas.drag = DragState::Idle;
+            }
+            tx.instant();
+        }
+        EditorTool::Select => {
+            let show_detail = s.canvas.show_detail_labels();
+            let (label_hit, curve_hit) = {
+                let c = s.canvas.cache.borrow();
+                (
+                    if show_detail {
+                        hit_test_transition_label(world, &c.groups)
+                    } else {
+                        None
+                    },
+                    hit_test_edge_curve(world, &c.groups, 10.0),
+                )
+            };
+            if let Some(id) = hit_test_state(world, &s.doc.machine) {
+                s.select_entity(Selection::State(id));
+                let pos = s
+                    .doc
+                    .machine
+                    .state(id)
+                    .and_then(|st| st.position)
+                    .map(Vec2::from_f64)
+                    .unwrap_or(world);
+                s.doc.begin_drag_snapshot();
+                s.canvas.drag = DragState::DraggingState {
+                    id,
+                    grab_offset: world.sub(pos),
+                };
+                tx.instant();
+            } else if let Some(idx) = label_hit {
+                s.select_entity(Selection::Transition(idx));
+                s.canvas.drag = DragState::Idle;
+                tx.instant();
+            } else if let Some(idx) = hit_test_note(world, &s.doc.machine) {
+                s.select_entity(Selection::Note(idx));
+                let pos = s
+                    .doc
+                    .machine
+                    .notes()
+                    .get(idx)
+                    .and_then(|n| n.position)
+                    .map(Vec2::from_f64)
+                    .unwrap_or(world);
+                s.doc.begin_drag_snapshot();
+                s.canvas.drag = DragState::DraggingNote {
+                    index: idx,
+                    grab_offset: world.sub(pos),
+                };
+                tx.instant();
+            } else if let Some((from, to, first_idx)) = curve_hit {
+                s.select_entity(Selection::Transition(first_idx));
+                s.doc.begin_drag_snapshot();
+                s.canvas.drag = DragState::DraggingControlPoint { from, to };
+                tx.instant();
+            } else {
+                let had_sel = s.canvas.selection != Selection::None;
+                if had_sel {
+                    s.select_entity(Selection::None);
+                }
+                s.canvas.drag = DragState::Panning { last_screen: local };
+                if !had_sel {
+                    tx.live_only();
+                } else {
+                    tx.instant();
+                }
+            }
+        }
     }
+}
 
-    let dot = px(1.5);
-    let color = theme::canvas_grid();
-    for gx in start_x..=end_x {
-        for gy in start_y..=end_y {
-            let s = viewport.world_to_screen(Vec2::new(gx as f32 * spacing, gy as f32 * spacing));
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(bounds.origin.x + px(s.x), bounds.origin.y + px(s.y)),
-                    size(dot, dot),
-                ),
-                color,
+fn handle_primary_move(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx) {
+    match s.canvas.drag {
+        DragState::Idle => {
+            tx.live_only();
+        }
+        DragState::Panning { last_screen } => {
+            let delta = local.sub(last_screen);
+            s.canvas.viewport.offset = s.canvas.viewport.offset.add(delta);
+            s.canvas.drag = DragState::Panning { last_screen: local };
+            s.canvas.sync_live_camera();
+            tx.live_only();
+        }
+        DragState::DraggingState { id, grab_offset } => {
+            let next = world.sub(grab_offset);
+            s.doc.mutate_during_drag(|m| {
+                if let Some(st) = m.state_mut(id) {
+                    st.position = Some((next.x as f64, next.y as f64));
+                }
+            });
+            tx.instant();
+        }
+        DragState::DraggingNote { index, grab_offset } => {
+            let next = world.sub(grab_offset);
+            s.doc.mutate_during_drag(|m| {
+                if let Some(note) = m.notes_mut().get_mut(index) {
+                    note.position = Some((next.x as f64, next.y as f64));
+                }
+            });
+            tx.instant();
+        }
+        DragState::DraggingControlPoint { from, to } => {
+            let p0 = s
+                .doc
+                .machine
+                .state(from)
+                .and_then(|st| st.position)
+                .map(Vec2::from_f64);
+            let p2 = s
+                .doc
+                .machine
+                .state(to)
+                .and_then(|st| st.position)
+                .map(Vec2::from_f64);
+            if let (Some(p0), Some(p2)) = (p0, p2) {
+                let ctrl = control_point_through(p0, p2, world);
+                s.doc.mutate_during_drag(|m| {
+                    let count = m.transitions().len();
+                    for idx in 0..count {
+                        if let Some(t) = m.transition_mut(idx)
+                            && t.from == from
+                            && t.to == to
+                        {
+                            t.control_point = Some((ctrl.x as f64, ctrl.y as f64));
+                        }
+                    }
+                });
+                tx.instant();
+            }
+        }
+        DragState::CreatingTransition { from, .. } => {
+            s.canvas.drag = DragState::CreatingTransition {
+                from,
+                cursor_world: world,
+            };
+            tx.instant();
+        }
+    }
+}
+
+fn handle_primary_up(s: &mut HaltaState, world: Vec2, tx: &mut Tx) {
+    match s.canvas.drag {
+        DragState::DraggingState { .. }
+        | DragState::DraggingNote { .. }
+        | DragState::DraggingControlPoint { .. } => {
+            if s.doc.commit_drag_snapshot() {
+                s.on_machine_mutated();
+            }
+            s.canvas.invalidate_geometry_cache();
+            tx.instant();
+        }
+        DragState::CreatingTransition { from, .. } => {
+            if let Some(target) = hit_test_state(world, &s.doc.machine)
+                && target != from
+            {
+                s.canvas.pending_transition_from = None;
+                create_default_transition(s, from, target);
+            }
+            tx.instant();
+        }
+        DragState::Panning { .. } | DragState::Idle => {
+            tx.live_only();
+        }
+    }
+    s.canvas.drag = DragState::Idle;
+}
+
+fn create_default_transition(s: &mut HaltaState, from: StateId, to: StateId) {
+    let tape_count = s.doc.machine.tape_count();
+    let ops = (0..tape_count)
+        .map(|_| TapeOperation {
+            read: ReadPattern::Exact(BLANK),
+            write: WriteAction::Literal(BLANK),
+            direction: Direction::Right,
+        })
+        .collect();
+    let tr = Transition::new(from, to, ops);
+    let idx_opt = s.doc.mutate(|m| {
+        let _ = m.add_transition(tr);
+        m.transitions().len().checked_sub(1)
+    });
+    s.on_machine_mutated();
+    if let Some(idx) = idx_opt {
+        s.select_new_transition(idx);
+        s.set_notice(format!("Transição q{from} → q{to} adicionada"), false);
+    }
+}
+
+fn open_context_menu(s: &mut HaltaState, local: Vec2) {
+    let world = s.canvas.viewport.screen_to_world(local);
+    s.canvas.ensure_groups(s.doc.version, &s.doc.machine);
+    let label_hit = if s.canvas.show_detail_labels() {
+        hit_test_transition_label(world, &s.canvas.cache.borrow().groups)
+    } else {
+        None
+    };
+    let target = if let Some(id) = hit_test_state(world, &s.doc.machine) {
+        s.select_entity(Selection::State(id));
+        ContextTarget::State(id)
+    } else if let Some(idx) = label_hit {
+        s.select_entity(Selection::Transition(idx));
+        ContextTarget::Transition(idx)
+    } else {
+        ContextTarget::Empty(world)
+    };
+    s.canvas.context_menu = Some(ContextMenuState {
+        screen_pos: local,
+        target,
+    });
+}
+
+fn render_context_menu(state: &HaltaState, menu: ContextMenuState) -> El {
+    let max_x = (state.canvas.canvas_size.x - 196.0).max(8.0);
+    let max_y = (state.canvas.canvas_size.y - 160.0).max(8.0);
+    let mut box_el = col()
+        .key("canvas-context-menu")
+        .role("menu")
+        .absolute(menu.screen_pos.x.min(max_x), menu.screen_pos.y.min(max_y))
+        .w(190.0)
+        .padding(4.0)
+        .gap(2.0)
+        .radius(6.0)
+        .fill(theme::panel_bg())
+        .border(1.0, theme::border_color())
+        .modal(true, |s: &mut HaltaState| s.canvas.context_menu = None);
+
+    match menu.target {
+        ContextTarget::State(id) => {
+            let is_initial = state.doc.machine.initial_state() == Some(id);
+            let is_final = state.doc.machine.is_final(id);
+            box_el = box_el
+                .child(menu_item(
+                    "ctx-initial",
+                    if is_initial {
+                        "✓ Estado Inicial"
+                    } else {
+                        "Definir como Inicial"
+                    },
+                    move |s: &mut HaltaState| {
+                        s.doc.mutate(|m| {
+                            let _ = m.set_initial_state(id);
+                        });
+                        s.on_machine_mutated();
+                        s.canvas.context_menu = None;
+                    },
+                ))
+                .child(menu_item(
+                    "ctx-final",
+                    if is_final {
+                        "Remover Estado Final"
+                    } else {
+                        "Marcar como Final"
+                    },
+                    move |s: &mut HaltaState| {
+                        s.doc.mutate(|m| {
+                            if is_final {
+                                m.remove_final_state(id);
+                            } else {
+                                let _ = m.add_final_state(id);
+                            }
+                        });
+                        s.on_machine_mutated();
+                        s.canvas.context_menu = None;
+                    },
+                ))
+                .child(menu_item(
+                    "ctx-del-state",
+                    "Apagar Estado",
+                    move |s: &mut HaltaState| {
+                        s.doc.mutate(|m| {
+                            let _ = m.remove_state(id);
+                        });
+                        s.on_machine_mutated();
+                        s.canvas.context_menu = None;
+                    },
+                ));
+        }
+        ContextTarget::Transition(idx) => {
+            box_el = box_el.child(menu_item(
+                "ctx-del-trans",
+                "Apagar Transição",
+                move |s: &mut HaltaState| {
+                    s.doc.mutate(|m| {
+                        let _ = m.remove_transition(idx);
+                    });
+                    s.on_machine_mutated();
+                    s.canvas.context_menu = None;
+                },
             ));
         }
+        ContextTarget::Empty(world) => {
+            box_el = box_el
+                .child(menu_item(
+                    "ctx-add-state",
+                    "Adicionar Estado Aqui",
+                    move |s: &mut HaltaState| {
+                        let id = s
+                            .doc
+                            .mutate(|m| m.create_state_at(world.x as f64, world.y as f64));
+                        s.on_machine_mutated();
+                        s.canvas.selection = Selection::State(id);
+                        s.canvas.context_menu = None;
+                    },
+                ))
+                .child(menu_item(
+                    "ctx-add-note",
+                    "Adicionar Nota Aqui",
+                    move |s: &mut HaltaState| {
+                        let idx = s.doc.mutate(|m| {
+                            m.add_note(Note {
+                                text: "Nova nota".to_string(),
+                                position: Some((world.x as f64, world.y as f64)),
+                            });
+                            m.notes().len() - 1
+                        });
+                        s.on_machine_mutated();
+                        s.canvas.selection = Selection::Note(idx);
+                        s.canvas.context_menu = None;
+                    },
+                ))
+                .child(menu_item(
+                    "ctx-fit",
+                    "Enquadrar Grafo",
+                    |s: &mut HaltaState| {
+                        s.canvas.context_menu = None;
+                        s.canvas.fit_to_machine(&s.doc.machine);
+                    },
+                ));
+        }
     }
+
+    box_el
 }
 
-fn circle_polygon(center: Point<Pixels>, radius: Pixels, segments: usize) -> Vec<Point<Pixels>> {
-    let r = f32::from(radius);
-    let cx = f32::from(center.x);
-    let cy = f32::from(center.y);
-    (0..segments)
-        .map(|i| {
-            let angle = std::f32::consts::TAU * (i as f32) / (segments as f32);
-            point(px(cx + r * angle.cos()), px(cy + r * angle.sin()))
-        })
-        .collect()
-}
-
-fn paint_circle_fill(center: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
-    let pts = circle_polygon(center, radius, 44);
-    let mut pb = PathBuilder::fill();
-    pb.add_polygon(&pts, true);
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
-}
-
-fn paint_circle_stroke(
-    center: Point<Pixels>,
-    radius: Pixels,
-    width: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let pts = circle_polygon(center, radius, 44);
-    let mut pb = PathBuilder::stroke(width);
-    pb.add_polygon(&pts, true);
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
-}
-
-fn paint_circle_stroke_dashed(
-    center: Point<Pixels>,
-    radius: Pixels,
-    width: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let pts = circle_polygon(center, radius, 44);
-    let mut pb = PathBuilder::stroke(width).dash_array(&[px(4.0), px(3.0)]);
-    pb.add_polygon(&pts, true);
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
-}
-
-fn paint_centered_text(
-    text: &str,
-    center: Point<Pixels>,
-    font_size: Pixels,
-    font: &Font,
-    color: Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let run = TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = window
-        .text_system()
-        .shape_line(text.to_string().into(), font_size, &[run], None);
-    let line_height = font_size * 1.25;
-    let origin = point(
-        center.x - shaped.width * 0.5,
-        center.y - line_height * 0.5,
-    );
-    let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
-}
-
-fn paint_left_text(
-    text: &str,
-    origin: Point<Pixels>,
-    font_size: Pixels,
-    font: &Font,
-    color: Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let run = TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = window
-        .text_system()
-        .shape_line(text.to_string().into(), font_size, &[run], None);
-    let _ = shaped.paint(origin, font_size * 1.25, TextAlign::Left, None, window, cx);
-}
-
-fn paint_badge(
-    text: &str,
-    center: Point<Pixels>,
-    font_size: Pixels,
-    bg_color: Hsla,
-    font: &Font,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let w = px((text.chars().count() as f32 * 6.5 + 8.0).max(15.0));
-    let h = px(15.0);
-    let bounds = Bounds::new(
-        point(center.x - w * 0.5, center.y - h * 0.5),
-        size(w, h),
-    );
-    window.paint_quad(PaintQuad {
-        bounds,
-        corner_radii: Corners::all(px(7.5)),
-        background: bg_color.into(),
-        border_widths: Edges::all(px(1.0)),
-        border_color: theme::panel_bg(),
-        border_style: BorderStyle::Solid,
-    });
-    paint_centered_text(text, center, font_size, font, rgb(0xFFFFFF).into(), window, cx);
-}
-
-fn context_menu_item(
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .text_xs()
-        .text_color(theme::text_primary())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::accent_blue_soft()))
-        .on_click(on_click)
-        .child(label)
-        .into_any_element()
-}
-
-fn context_menu_danger_item(
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .text_xs()
-        .text_color(theme::danger_fg())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::danger_bg()))
-        .on_click(on_click)
-        .child(label)
-        .into_any_element()
+fn menu_item(key: &'static str, label: &'static str, action: impl Fn(&mut HaltaState) + 'static) -> El {
+    el().key(key)
+        .role("menuitem")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .radius(4.0)
+        .hover(theme::hover_bg())
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(text(label).font(theme::FONT_LABEL).color(theme::text_primary()))
 }

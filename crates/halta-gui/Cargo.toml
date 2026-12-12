@@ -3,6 +3,29 @@ name = "halta-gui"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "halta_gui"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "halta-gui"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enable WebGL2 fallback on wasm32 when WebGPU is unavailable (used by --dual-gpu).
+webgl = ["rune/webgl"]
+# Keep headless agent tooling (`--snap`, `--tree`, `--script`) in release builds.
+tooling = ["rune/tooling"]
+
 [dependencies]
 halta = { path = "../.." }
-gpui-kit = "0.13.0"
+rune = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5", default-features = false, features = ["accessibility", "embedded-fonts", "png"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5", default-features = false, features = ["dbus", "metal-backend", "native-file-dialog", "wayland-csd-frame", "wayland-csd-title", "x11"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"

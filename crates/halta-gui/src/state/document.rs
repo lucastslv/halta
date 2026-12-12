@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{Context, EventEmitter};
-use halta::jff::{JffError, parse_file, write_file};
+use halta::jff::{JffError, parse_file, parse_str, to_xml_string, write_file};
 use halta::turing::{
     AnalysisReport, SimulationConfig, TuringMachine, ValidationError, analyze_machine,
     validate_machine,
@@ -13,17 +12,6 @@ use halta::turing::{
 use crate::canvas::geometry::auto_layout_missing_positions;
 
 const MAX_UNDO_HISTORY: usize = 100;
-
-/// Events emitted by [`DocumentStore`] whenever the machine or configuration changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentEvent {
-    /// Machine topology, metadata, or file changed.
-    MachineChanged,
-    /// Only simulation configuration changed (analysis/validation updated).
-    ConfigChanged,
-    /// A new machine was loaded or created (triggers viewport fit and simulator reset).
-    DocumentReplaced,
-}
 
 /// Pure testable document model holding the machine, undo/redo stacks, and analysis state.
 #[derive(Debug, Clone)]
@@ -78,6 +66,17 @@ impl DocumentModel {
         Ok(Self::from_machine(machine, Some(path)))
     }
 
+    /// Loads a `.jff` machine from an in-memory XML string.
+    pub fn from_xml_str(xml: &str, file_path: Option<PathBuf>) -> Result<Self, JffError> {
+        let machine = parse_str(xml)?;
+        Ok(Self::from_machine(machine, file_path))
+    }
+
+    /// Serializes the current machine to `.jff` XML.
+    pub fn to_xml_string(&self) -> Result<String, JffError> {
+        to_xml_string(&self.machine)
+    }
+
     /// Saves the current machine to `path` and updates `file_path` and `dirty`.
     pub fn save_to_file(&mut self, path: impl AsRef<Path>) -> Result<(), JffError> {
         let path = path.as_ref().to_path_buf();
@@ -85,6 +84,14 @@ impl DocumentModel {
         self.file_path = Some(path);
         self.dirty = false;
         Ok(())
+    }
+
+    /// Marks the document as saved (used after async `FileHandle::write`).
+    pub fn mark_saved(&mut self, file_path: Option<PathBuf>) {
+        if let Some(path) = file_path {
+            self.file_path = Some(path);
+        }
+        self.dirty = false;
     }
 
     /// Returns a user-friendly display name for the current document.
@@ -193,104 +200,6 @@ impl DocumentModel {
     fn recompute_derived(&mut self) {
         self.analysis = analyze_machine(&self.machine, self.sim_config.negation_else_priority);
         self.validation = validate_machine(&self.machine, &self.sim_config, None);
-    }
-}
-
-/// GPUI reactive entity wrapping [`DocumentModel`].
-pub struct DocumentStore {
-    pub model: DocumentModel,
-    pub show_analysis_overlays: bool,
-}
-
-impl EventEmitter<DocumentEvent> for DocumentStore {}
-
-impl DocumentStore {
-    pub fn new(initial: DocumentModel) -> Self {
-        Self {
-            model: initial,
-            show_analysis_overlays: true,
-        }
-    }
-
-    pub fn replace_document(&mut self, next: DocumentModel, cx: &mut Context<Self>) {
-        self.model = next;
-        cx.emit(DocumentEvent::DocumentReplaced);
-        cx.notify();
-    }
-
-    pub fn mutate<R>(
-        &mut self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut TuringMachine) -> R,
-    ) -> R {
-        let before_version = self.model.version;
-        let out = self.model.mutate(f);
-        if self.model.version != before_version {
-            cx.emit(DocumentEvent::MachineChanged);
-            cx.notify();
-        }
-        out
-    }
-
-    pub fn begin_drag(&mut self) {
-        self.model.begin_drag_snapshot();
-    }
-
-    pub fn drag_mutate(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TuringMachine)) {
-        self.model.mutate_during_drag(f);
-        cx.notify();
-    }
-
-    pub fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if self.model.commit_drag_snapshot() {
-            cx.emit(DocumentEvent::MachineChanged);
-            cx.notify();
-        }
-    }
-
-    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.model.undo() {
-            cx.emit(DocumentEvent::MachineChanged);
-            cx.notify();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.model.redo() {
-            cx.emit(DocumentEvent::MachineChanged);
-            cx.notify();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn update_sim_config(
-        &mut self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut SimulationConfig),
-    ) {
-        self.model.update_sim_config(f);
-        cx.emit(DocumentEvent::ConfigChanged);
-        cx.notify();
-    }
-
-    pub fn toggle_analysis_overlays(&mut self, cx: &mut Context<Self>) {
-        self.show_analysis_overlays = !self.show_analysis_overlays;
-        cx.notify();
-    }
-
-    pub fn save_to_file(
-        &mut self,
-        path: impl AsRef<Path>,
-        cx: &mut Context<Self>,
-    ) -> Result<(), JffError> {
-        self.model.save_to_file(path)?;
-        cx.notify();
-        Ok(())
     }
 }
 

@@ -1,307 +1,404 @@
 //! Multiple Run (batch execution) dock view with editable multi-tape test table,
-//! TSV/TXT import, background execution, and one-click jump into the step simulator.
+//! TXT/TSV import, background execution, and one-click jump into the step simulator.
 
-use gpui_kit::{
-    component::{
-        button::{Button, ButtonVariants as _},
-        input::Input,
-        Sizable as _,
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
 use halta::turing::RunOutcome;
+use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
 
-use crate::state::batch::BatchRunnerState;
-use crate::state::document::DocumentStore;
 use crate::theme;
+use crate::views::app::HaltaState;
 
-/// Event emitted when the user clicks "Depurar" on a batch row.
-#[derive(Debug, Clone)]
-pub struct InspectBatchRowEvent {
-    pub inputs: Vec<String>,
-}
+/// Renders the bottom Multiple Run dock.
+pub fn batch_dock_view(state: &HaltaState) -> El {
+    let tape_count = state.doc.machine.tape_count().max(1);
+    let is_running = state.batch.is_running;
+    let (acc, rej, lim) = state.batch.summary_counts();
+    let total_done = acc + rej + lim;
 
-pub struct BatchDock {
-    doc: Entity<DocumentStore>,
-    batch: Entity<BatchRunnerState>,
-    _subs: Vec<Subscription>,
-}
+    // Top action bar
+    let mut top_left = row()
+        .key("batch-top-left")
+        .gap(6.0)
+        .center_y()
+        .child(
+            el().key("batch-run-all")
+                .role("button")
+                .h(26.0)
+                .px(12.0)
+                .center()
+                .radius(4.0)
+                .fill(if is_running {
+                    theme::border_color()
+                } else {
+                    theme::accent_blue()
+                })
+                .hover(if is_running {
+                    theme::border_color()
+                } else {
+                    theme::sim_active_stroke()
+                })
+                .cursor(if is_running {
+                    Cursor::Default
+                } else {
+                    Cursor::Pointer
+                })
+                .on_press(|s: &mut HaltaState| {
+                    if !s.batch.is_running {
+                        s.spawn_run_batch();
+                    }
+                })
+                .child(
+                    text(if is_running {
+                        "Executando..."
+                    } else {
+                        "▶ Executar Todos"
+                    })
+                    .font(theme::FONT_LABEL)
+                    .color(theme::panel_bg()),
+                ),
+        )
+        .child(secondary_btn("batch-add-row", "+ Adicionar Caso", |s, _| {
+            let tapes = s.doc.machine.tape_count();
+            s.batch.add_row(tapes);
+        }))
+        .child(secondary_btn(
+            "batch-import",
+            "Importar .txt / .tsv",
+            |s, tx| {
+                s.trigger_import_batch(tx);
+            },
+        ))
+        .child(secondary_btn("batch-clear", "Limpar Resultados", |s, _| {
+            s.batch.clear_results();
+        }));
 
-impl EventEmitter<InspectBatchRowEvent> for BatchDock {}
+    if let Some(err) = &state.batch.last_error {
+        top_left = top_left.child(
+            el().key("batch-err-pill")
+                .px(8.0)
+                .py(3.0)
+                .radius(4.0)
+                .fill(theme::danger_bg())
+                .border(1.0, theme::danger_fg())
+                .child(
+                    text(err.clone())
+                        .font(theme::FONT_SMALL)
+                        .color(theme::danger_fg()),
+                ),
+        );
+    }
 
-impl BatchDock {
-    pub fn new(
-        doc: Entity<DocumentStore>,
-        batch: Entity<BatchRunnerState>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let doc_sub = cx.observe(&doc, |_, _, cx| cx.notify());
-        let batch_sub = cx.observe(&batch, |_, _, cx| cx.notify());
-        Self {
-            doc,
-            batch,
-            _subs: vec![doc_sub, batch_sub],
+    let mut summary = row().key("batch-summary").gap(6.0).center_y();
+    if total_done > 0 {
+        summary = summary
+            .child(summary_pill(
+                "sum-acc",
+                format!("{acc} aceito(s)"),
+                theme::success_bg(),
+                theme::success_fg(),
+            ))
+            .child(summary_pill(
+                "sum-rej",
+                format!("{rej} rejeitado(s)"),
+                theme::danger_bg(),
+                theme::danger_fg(),
+            ));
+        if lim > 0 {
+            summary = summary.child(summary_pill(
+                "sum-lim",
+                format!("{lim} limite"),
+                theme::warning_bg(),
+                theme::warning_fg(),
+            ));
+        }
+    } else {
+        summary = summary.child(
+            text(format!("{} caso(s)", state.batch.rows.len()))
+                .key("sum-count")
+                .font(theme::FONT_SMALL)
+                .color(theme::text_muted()),
+        );
+    }
+
+    let top_bar = row()
+        .key("batch-top-bar")
+        .w_full()
+        .px(12.0)
+        .py(7.0)
+        .justify_between()
+        .center_y()
+        .fill(theme::chrome_bg())
+        .child(top_left)
+        .child(summary);
+
+    // Table header
+    let mut header = row()
+        .key("batch-table-header")
+        .w_full()
+        .px(12.0)
+        .py(5.0)
+        .gap(8.0)
+        .center_y()
+        .fill(theme::subtle_bg())
+        .child(header_cell("#", 28.0));
+
+    for t in 0..tape_count {
+        header = header.child(header_cell(&format!("Fita {}", t + 1), 150.0));
+    }
+
+    header = header
+        .child(header_cell("Resultado", 104.0))
+        .child(header_cell("Passos", 64.0))
+        .child(
+            el().grow(1.0)
+                .min_w(80.0)
+                .child(
+                    text("Saída")
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_secondary()),
+                ),
+        )
+        .child(header_cell("Ações", 106.0));
+
+    // Scrollable body rows
+    let mut rows_col = col().key("batch-rows-list").w_full();
+    if state.batch.rows.is_empty() {
+        rows_col = rows_col.child(
+            el().key("batch-empty")
+                .w_full()
+                .padding(16.0)
+                .center()
+                .child(
+                    text("Nenhum caso de teste. Clique em \"+ Adicionar Caso\" ou importe um arquivo .txt/.tsv.")
+                        .font(theme::FONT_BODY)
+                        .color(theme::text_muted()),
+                ),
+        );
+    } else {
+        for (row_idx, batch_row) in state.batch.rows.iter().enumerate() {
+            let row_id = batch_row.id;
+
+            let outcome_el = match &batch_row.result {
+                Some(entry) => {
+                    let (bg, fg, label) = match entry.result.outcome {
+                        RunOutcome::Accepted => (theme::success_bg(), theme::success_fg(), "Aceito"),
+                        RunOutcome::Rejected => (theme::danger_bg(), theme::danger_fg(), "Rejeitado"),
+                        RunOutcome::LimitExceeded => {
+                            (theme::warning_bg(), theme::warning_fg(), "Limite")
+                        }
+                    };
+                    el().px(7.0)
+                        .py(2.0)
+                        .radius(4.0)
+                        .fill(bg)
+                        .child(text(label).font(theme::FONT_BADGE).color(fg))
+                }
+                None => el().child(
+                    text("—")
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_muted()),
+                ),
+            };
+
+            let steps_txt = batch_row
+                .result
+                .as_ref()
+                .map(|e| e.result.steps.to_string())
+                .unwrap_or_else(|| "—".to_string());
+
+            let outputs_txt = batch_row
+                .result
+                .as_ref()
+                .and_then(|e| e.result.outputs.as_ref())
+                .map(|outs| {
+                    let joined = outs.join(" | ");
+                    if joined.is_empty() {
+                        "□".to_string()
+                    } else {
+                        joined
+                    }
+                })
+                .unwrap_or_else(|| "—".to_string());
+
+            let mut line = row()
+                .key(format!("batch-row-{row_id}"))
+                .w_full()
+                .px(12.0)
+                .py(4.0)
+                .gap(8.0)
+                .center_y()
+                .fill(if row_idx % 2 == 0 {
+                    theme::panel_bg()
+                } else {
+                    theme::subtle_bg()
+                })
+                .child(
+                    el().w(28.0).child(
+                        text(format!("{}", row_idx + 1))
+                            .font(theme::FONT_MONO_SMALL)
+                            .color(theme::text_secondary()),
+                    ),
+                );
+
+            for t in 0..tape_count {
+                if let Some(edit) = batch_row.inputs.get(t) {
+                    line = line.child(
+                        row()
+                            .key(format!("batch-in-box-{row_id}-{t}"))
+                            .w(150.0)
+                            .h(26.0)
+                            .px(7.0)
+                            .center_y()
+                            .radius(4.0)
+                            .fill(theme::panel_bg())
+                            .border(1.0, theme::border_color())
+                            .clip_rounded(4.0)
+                            .child(
+                                text_input(edit, theme::FONT_MONO_SMALL)
+                                    .key(format!("batch-in-{row_id}-{t}"))
+                                    .label(format!("Caso {} Fita {}", row_idx + 1, t + 1))
+                                    .placeholder(format!("Fita {}", t + 1), theme::text_muted())
+                                    .color(theme::text_primary())
+                                    .caret(theme::accent_blue(), theme::accent_blue_soft())
+                                    .single_line()
+                                    .grow(1.0)
+                                    .shrink()
+                                    .min_w(0.0)
+                                    .on_edit(move |s: &mut HaltaState| {
+                                        if let Some(r) = s.batch.rows.get_mut(row_idx) {
+                                            r.result = None;
+                                        }
+                                        &mut s.batch.rows[row_idx].inputs[t]
+                                    })
+                                    .on_submit(|s: &mut HaltaState, _: &mut Tx| {
+                                        if !s.batch.is_running {
+                                            s.spawn_run_batch();
+                                        }
+                                    }),
+                            ),
+                    );
+                }
+            }
+
+            line = line
+                .child(el().w(104.0).child(outcome_el))
+                .child(
+                    el().w(64.0).child(
+                        text(steps_txt)
+                            .font(theme::FONT_MONO_SMALL)
+                            .color(theme::text_primary()),
+                    ),
+                )
+                .child(
+                    el().grow(1.0).min_w(80.0).child(
+                        text(outputs_txt)
+                            .font(theme::FONT_MONO_SMALL)
+                            .color(theme::text_primary())
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    row()
+                        .w(106.0)
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            el().key(format!("batch-debug-{row_idx}"))
+                                .role("button")
+                                .h(24.0)
+                                .px(8.0)
+                                .center()
+                                .radius(4.0)
+                                .fill(theme::panel_bg())
+                                .border(1.0, theme::border_color())
+                                .hover(theme::accent_blue_soft())
+                                .cursor(Cursor::Pointer)
+                                .on_press(move |s: &mut HaltaState| {
+                                    s.debug_batch_row(row_idx);
+                                })
+                                .child(
+                                    text("Depurar")
+                                        .font(theme::FONT_SMALL)
+                                        .color(theme::accent_blue()),
+                                ),
+                        )
+                        .child(
+                            el().key(format!("batch-del-{row_idx}"))
+                                .role("button")
+                                .size(24.0, 24.0)
+                                .center()
+                                .radius(4.0)
+                                .fill(theme::danger_bg())
+                                .border(1.0, theme::danger_fg())
+                                .cursor(Cursor::Pointer)
+                                .on_press(move |s: &mut HaltaState| {
+                                    s.batch.remove_row(row_idx);
+                                })
+                                .child(
+                                    text("✕")
+                                        .font(theme::FONT_SMALL)
+                                        .color(theme::danger_fg()),
+                                ),
+                        ),
+                );
+
+            rows_col = rows_col
+                .child(line)
+                .child(el().w_full().h(1.0).fill(theme::border_light()));
         }
     }
 
-    fn import_inputs_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Importar entradas (.txt / .tsv)".into()),
-        });
-        let batch = self.batch.clone();
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.first() {
-                    let path = path.clone();
-                    let _ = cx.update(|window, cx| {
-                        batch.update(cx, |b, cx| {
-                            if let Err(err) = b.import_file(&path, window, cx) {
-                                b.last_error = Some(err);
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-        })
-        .detach();
-    }
+    col()
+        .key("halta-batch-dock")
+        .w_full()
+        .h(state.dock_height)
+        .fill(theme::panel_bg())
+        .child(top_bar)
+        .child(el().w_full().h(1.0).fill(theme::border_color()))
+        .child(header)
+        .child(el().w_full().h(1.0).fill(theme::border_light()))
+        .child(
+            col()
+                .key("batch-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(rows_col),
+        )
 }
 
-impl Render for BatchDock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tape_count = self.doc.read(cx).model.machine.tape_count();
-        let batch_ref = self.batch.read(cx);
-        let is_running = batch_ref.is_running;
-        let last_error = batch_ref.last_error.clone();
+fn header_cell(label: &str, width: f32) -> El {
+    el().w(width).child(
+        text(label.to_string())
+            .font(theme::FONT_SMALL)
+            .color(theme::text_secondary()),
+    )
+}
 
-        let rows_snapshot: Vec<_> = batch_ref
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(idx, row)| (idx, row.inputs.clone(), row.result.clone()))
-            .collect();
+fn secondary_btn(
+    key: &'static str,
+    label: &'static str,
+    action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .h(26.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .fill(theme::panel_bg())
+        .border(1.0, theme::border_color())
+        .hover(theme::hover_bg())
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(text(label).font(theme::FONT_SMALL).color(theme::text_primary()))
+}
 
-        div()
-            .size_full()
-            .bg(theme::panel_bg())
-            .border_t_1()
-            .border_color(theme::border_color())
-            .flex()
-            .flex_col()
-            // Top bar
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .bg(theme::chrome_bg())
-                    .border_b_1()
-                    .border_color(theme::border_color())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("batch-run-all")
-                                    .primary()
-                                    .small()
-                                    .label(if is_running {
-                                        "Executando..."
-                                    } else {
-                                        "Executar Todos"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.batch.update(cx, |b, cx| b.run_all(cx));
-                                    })),
-                            )
-                            .child(
-                                Button::new("batch-add-row")
-                                    .small()
-                                    .label("+ Adicionar Caso")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.batch.update(cx, |b, cx| b.add_row(window, cx));
-                                    })),
-                            )
-                            .child(
-                                Button::new("batch-import")
-                                    .small()
-                                    .label("Importar TXT/TSV")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.import_inputs_dialog(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("batch-clear")
-                                    .small()
-                                    .label("Limpar Resultados")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.batch.update(cx, |b, cx| b.clear_results(cx));
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_secondary())
-                            .child(format!("{} caso(s) · {} fita(s)", rows_snapshot.len(), tape_count)),
-                    ),
-            )
-            .when_some(last_error, |el, err| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme::danger_bg())
-                        .text_xs()
-                        .text_color(theme::danger_fg())
-                        .child(format!("Erro: {err}")),
-                )
-            })
-            // Table header
-            .child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .bg(theme::subtle_bg())
-                    .border_b_1()
-                    .border_color(theme::border_color())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_secondary())
-                    .child(div().w(px(28.0)).child("#"))
-                    .children((0..tape_count).map(|t| {
-                        div()
-                            .w(px(140.0))
-                            .child(format!("Fita {}", t + 1))
-                    }))
-                    .child(div().w(px(110.0)).child("Resultado"))
-                    .child(div().w(px(64.0)).child("Passos"))
-                    .child(div().flex_1().child("Saída(s)"))
-                    .child(div().w(px(120.0)).child("Ações")),
-            )
-            // Scrollable table body
-            .child(
-                div()
-                    .id("batch-rows-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .children(rows_snapshot.into_iter().map(|(row_idx, inputs, entry)| {
-                        let outcome_el = match &entry {
-                            Some(e) => {
-                                let (bg, fg, txt) = match e.result.outcome {
-                                    RunOutcome::Accepted => {
-                                        (theme::success_bg(), theme::success_fg(), "Aceito")
-                                    }
-                                    RunOutcome::Rejected => {
-                                        (theme::danger_bg(), theme::danger_fg(), "Rejeitado")
-                                    }
-                                    RunOutcome::LimitExceeded => {
-                                        (theme::warning_bg(), theme::warning_fg(), "Limite")
-                                    }
-                                };
-                                div()
-                                    .px_2()
-                                    .py(px(2.0))
-                                    .rounded_sm()
-                                    .bg(bg)
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(txt)
-                                    .into_any_element()
-                            }
-                            None => div()
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .child("—")
-                                .into_any_element(),
-                        };
-
-                        let steps_txt = entry
-                            .as_ref()
-                            .map(|e| e.result.steps.to_string())
-                            .unwrap_or_else(|| "—".to_string());
-                        let outputs_txt = entry
-                            .as_ref()
-                            .and_then(|e| e.result.outputs.as_ref())
-                            .map(|outs| outs.join(" | "))
-                            .unwrap_or_else(|| "—".to_string());
-
-                        div()
-                            .px_3()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(theme::border_light())
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(28.0))
-                                    .text_xs()
-                                    .text_color(theme::text_secondary())
-                                    .child(format!("{}", row_idx + 1)),
-                            )
-                            .children(inputs.iter().map(|inp| {
-                                div().w(px(140.0)).child(Input::new(inp).small())
-                            }))
-                            .child(div().w(px(110.0)).child(outcome_el))
-                            .child(
-                                div()
-                                    .w(px(64.0))
-                                    .text_xs()
-                                    .font_family("monospace")
-                                    .text_color(theme::text_primary())
-                                    .child(steps_txt),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_xs()
-                                    .font_family("monospace")
-                                    .text_color(theme::text_primary())
-                                    .child(outputs_txt),
-                            )
-                            .child(
-                                div()
-                                    .w(px(120.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        Button::new(("batch-debug", row_idx))
-                                            .small()
-                                            .label("Depurar")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let vals = this.batch.read(cx).row_values(row_idx, cx);
-                                                cx.emit(InspectBatchRowEvent { inputs: vals });
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("batch-del", row_idx))
-                                            .small()
-                                            .danger()
-                                            .label("✕")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.batch.update(cx, |b, cx| {
-                                                    b.remove_row(row_idx, cx);
-                                                });
-                                            })),
-                                    ),
-                            )
-                    })),
-            )
-    }
+fn summary_pill(key: &'static str, label: String, bg: rune::Color, fg: rune::Color) -> El {
+    el().key(key)
+        .px(7.0)
+        .py(2.0)
+        .radius(4.0)
+        .fill(bg)
+        .child(text(label).font(theme::FONT_BADGE).color(fg))
 }

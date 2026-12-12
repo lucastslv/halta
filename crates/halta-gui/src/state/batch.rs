@@ -1,200 +1,196 @@
-//! Multiple Run (batch execution) state controller (`Entity<BatchRunnerState>`).
+//! Pure-Rust Multiple Run (batch execution) state for the Rune GUI.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
-use std::sync::Arc;
-
-use gpui_kit::{component::input::InputState, *};
-use halta::turing::{BatchEntry, run_batch};
-
-use crate::state::document::{DocumentEvent, DocumentStore};
+use halta::turing::{BatchEntry, RunOutcome, SimulationConfig, TuringMachine, run_batch};
+use rune::TextEdit;
 
 /// A single editable test case row in the Multiple Run table.
 pub struct BatchRow {
-    pub inputs: Vec<Entity<InputState>>,
+    pub id: u64,
+    pub inputs: Vec<TextEdit>,
     pub result: Option<BatchEntry>,
 }
 
-/// Reactive state for the Multiple Run dock.
-pub struct BatchRunnerState {
-    doc: Entity<DocumentStore>,
+/// Pure state container for the Multiple Run dock.
+pub struct BatchState {
     pub rows: Vec<BatchRow>,
     pub is_running: bool,
     pub last_error: Option<String>,
-    _run_task: Option<Task<()>>,
-    _doc_sub: Subscription,
+    next_row_id: u64,
+    run_generation: u64,
 }
 
-impl BatchRunnerState {
-    pub fn new(doc: Entity<DocumentStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tape_count = doc.read(cx).model.machine.tape_count();
-        let rows = vec![
-            Self::make_row(tape_count, &[], window, cx),
-            Self::make_row(tape_count, &[], window, cx),
-            Self::make_row(tape_count, &[], window, cx),
-        ];
-
-        let _doc_sub = cx.subscribe_in(&doc, window, |this, _doc, event, window, cx| {
-            match event {
-                DocumentEvent::DocumentReplaced => {
-                    let tapes = this.doc.read(cx).model.machine.tape_count();
-                    this.rows = vec![
-                        Self::make_row(tapes, &[], window, cx),
-                        Self::make_row(tapes, &[], window, cx),
-                        Self::make_row(tapes, &[], window, cx),
-                    ];
-                    this.is_running = false;
-                    this.last_error = None;
-                    cx.notify();
-                }
-                DocumentEvent::MachineChanged | DocumentEvent::ConfigChanged => {
-                    this.clear_results(cx);
-                }
-            }
-        });
-
-        Self {
-            doc,
-            rows,
+impl BatchState {
+    pub fn new(tape_count: usize) -> Self {
+        let mut state = Self {
+            rows: Vec::new(),
             is_running: false,
             last_error: None,
-            _run_task: None,
-            _doc_sub,
+            next_row_id: 1,
+            run_generation: 0,
+        };
+        for _ in 0..3 {
+            state.add_row(tape_count);
         }
+        state
     }
 
-    fn make_row(
-        tape_count: usize,
-        values: &[String],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> BatchRow {
-        let inputs = (0..tape_count)
+    pub fn make_row(&mut self, tape_count: usize, values: &[String]) -> BatchRow {
+        let id = self.next_row_id;
+        self.next_row_id += 1;
+        let count = tape_count.max(1);
+        let inputs = (0..count)
             .map(|idx| {
                 let initial = values.get(idx).cloned().unwrap_or_default();
-                cx.new(|cx| {
-                    let mut state = InputState::new(window, cx)
-                        .placeholder(format!("Fita {}", idx + 1));
-                    if !initial.is_empty() {
-                        state = state.default_value(initial);
-                    }
-                    state
-                })
+                TextEdit::new(initial)
             })
             .collect();
         BatchRow {
+            id,
             inputs,
             result: None,
         }
     }
 
-    pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tapes = self.doc.read(cx).model.machine.tape_count();
-        self.rows.push(Self::make_row(tapes, &[], window, cx));
-        cx.notify();
-    }
-
-    pub fn remove_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.rows.len() {
-            self.rows.remove(index);
-            cx.notify();
+    pub fn set_cases(&mut self, tape_count: usize, cases: &[&[&str]]) {
+        self.run_generation += 1;
+        self.is_running = false;
+        self.last_error = None;
+        self.rows.clear();
+        for case in cases {
+            let vals: Vec<String> = case.iter().map(|s| (*s).to_string()).collect();
+            let row = self.make_row(tape_count, &vals);
+            self.rows.push(row);
         }
     }
 
-    pub fn clear_results(&mut self, cx: &mut Context<Self>) {
+    pub fn on_document_replaced(&mut self, tape_count: usize) {
+        self.run_generation += 1;
+        self.is_running = false;
+        self.last_error = None;
+        self.rows.clear();
+        for _ in 0..3 {
+            self.add_row(tape_count);
+        }
+    }
+
+    pub fn on_machine_changed(&mut self, tape_count: usize) {
+        self.run_generation += 1;
+        self.is_running = false;
+        let count = tape_count.max(1);
+        for row in &mut self.rows {
+            row.result = None;
+            row.inputs.resize_with(count, || TextEdit::new(""));
+        }
+        self.last_error = None;
+    }
+
+    pub fn add_row(&mut self, tape_count: usize) {
+        let row = self.make_row(tape_count, &[]);
+        self.rows.push(row);
+    }
+
+    pub fn remove_row(&mut self, index: usize) {
+        if index < self.rows.len() {
+            self.rows.remove(index);
+        }
+    }
+
+    pub fn clear_results(&mut self) {
+        self.run_generation += 1;
+        self.is_running = false;
         for row in &mut self.rows {
             row.result = None;
         }
         self.last_error = None;
-        cx.notify();
     }
 
-    pub fn row_values(&self, index: usize, cx: &App) -> Vec<String> {
+    pub fn row_values(&self, index: usize) -> Vec<String> {
         self.rows
             .get(index)
-            .map(|row| {
-                row.inputs
-                    .iter()
-                    .map(|inp| inp.read(cx).value().to_string())
-                    .collect()
-            })
+            .map(|row| row.inputs.iter().map(|e| e.text.clone()).collect())
             .unwrap_or_default()
     }
 
-    /// Executes all rows on a background thread using `halta::turing::run_batch`.
-    pub fn run_all(&mut self, cx: &mut Context<Self>) {
+    pub fn all_cases(&self) -> Vec<Vec<String>> {
+        (0..self.rows.len()).map(|i| self.row_values(i)).collect()
+    }
+
+    /// Marks a batch run as started and returns its generation token.
+    pub fn begin_run(&mut self) -> u64 {
+        self.run_generation += 1;
+        self.is_running = true;
+        self.last_error = None;
+        self.run_generation
+    }
+
+    /// Applies the outcome of a batch run if its generation is still current.
+    pub fn finish_run(&mut self, generation: u64, outcome: Result<Vec<BatchEntry>, String>) {
+        if generation != self.run_generation {
+            return;
+        }
+        self.is_running = false;
+        match outcome {
+            Ok(entries) => {
+                self.last_error = None;
+                for (row, entry) in self.rows.iter_mut().zip(entries) {
+                    row.result = Some(entry);
+                }
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+            }
+        }
+    }
+
+    /// Runs all cases synchronously (used on `wasm32` and in deterministic tests/scenes).
+    pub fn run_all_sync(&mut self, machine: &TuringMachine, config: &SimulationConfig) {
         if self.rows.is_empty() {
             return;
         }
-        let cases: Vec<Vec<String>> = (0..self.rows.len())
-            .map(|i| self.row_values(i, cx))
-            .collect();
-        let (machine, config) = {
-            let store = self.doc.read(cx);
-            (
-                Arc::new(store.model.machine.clone()),
-                store.model.sim_config.clone(),
-            )
-        };
-
-        self.is_running = true;
-        self.last_error = None;
-        cx.notify();
-
-        let task = cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move { run_batch(&machine, &cases, &config) })
-                .await;
-
-            let _ = this.update(cx, |state, cx| {
-                state.is_running = false;
-                match outcome {
-                    Ok(entries) => {
-                        state.last_error = None;
-                        for (row, entry) in state.rows.iter_mut().zip(entries) {
-                            row.result = Some(entry);
-                        }
-                    }
-                    Err(err) => {
-                        state.last_error = Some(err.to_string());
-                    }
-                }
-                cx.notify();
-            });
-        });
-        self._run_task = Some(task);
+        let generation = self.begin_run();
+        let cases = self.all_cases();
+        let outcome = run_batch(machine, &cases, config).map_err(|e| e.to_string());
+        self.finish_run(generation, outcome);
     }
 
-    /// Imports test cases from a plain text or TSV file (one case per line; `\t` separates tapes).
-    pub fn import_file(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<usize, String> {
-        let file = File::open(path)
-            .map_err(|e| format!("Falha ao abrir '{}': {e}", path.display()))?;
-        let reader = BufReader::new(file);
-        let tape_count = self.doc.read(cx).model.machine.tape_count();
-
+    /// Imports test cases from a plain text / TSV string (one case per line; `\t` separates tapes).
+    pub fn import_str(&mut self, tape_count: usize, content: &str) -> usize {
+        let count = tape_count.max(1);
         let mut imported = Vec::new();
-        for line in reader.lines() {
-            let line = line.map_err(|e| format!("Erro de leitura: {e}"))?;
-            let mut cols: Vec<String> = if tape_count == 1 {
-                vec![line]
+        for raw_line in content.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            let mut cols: Vec<String> = if count == 1 {
+                vec![line.to_string()]
             } else {
                 line.split('\t').map(ToString::to_string).collect()
             };
-            cols.resize(tape_count, String::new());
-            imported.push(Self::make_row(tape_count, &cols, window, cx));
+            cols.resize(count, String::new());
+            imported.push(self.make_row(count, &cols));
         }
-        let count = imported.len();
-        if count > 0 {
+        let n = imported.len();
+        if n > 0 {
+            self.run_generation += 1;
+            self.is_running = false;
             self.rows = imported;
             self.last_error = None;
-            cx.notify();
         }
-        Ok(count)
+        n
+    }
+
+    /// Returns `(accepted, rejected, limit_exceeded)` counts across rows that have results.
+    pub fn summary_counts(&self) -> (usize, usize, usize) {
+        let mut acc = 0;
+        let mut rej = 0;
+        let mut lim = 0;
+        for row in &self.rows {
+            if let Some(entry) = &row.result {
+                match entry.result.outcome {
+                    RunOutcome::Accepted => acc += 1,
+                    RunOutcome::Rejected => rej += 1,
+                    RunOutcome::LimitExceeded => lim += 1,
+                }
+            }
+        }
+        (acc, rej, lim)
     }
 }
