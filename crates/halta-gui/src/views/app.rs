@@ -961,25 +961,6 @@ fn render_title_menu_bar(state: &HaltaState, insets: ChromeInsets) -> El {
             });
     }
 
-    let mode_tag = match state.mode {
-        AppMode::Editor => "EDITOR",
-        AppMode::Simulator => "SIMULADOR",
-        AppMode::MultipleRun => "LOTE",
-    };
-
-    let right_info = el()
-        .key("titlebar-mode-pill")
-        .px(6.0)
-        .py(2.0)
-        .radius(2.0)
-        .fill(theme::titlebar_active_bg())
-        .border(1.0, theme::titlebar_highlight())
-        .child(
-            text(mode_tag)
-                .font(theme::FONT_BADGE)
-                .color(theme::titlebar_muted()),
-        );
-
     row()
         .key("halta-titlebar")
         .w_full()
@@ -995,7 +976,6 @@ fn render_title_menu_bar(state: &HaltaState, insets: ChromeInsets) -> El {
         .child(emblem)
         .child(menus)
         .child(title_drag_area)
-        .child(right_info)
 }
 
 fn menu_trigger(
