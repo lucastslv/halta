@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="halta-stem" x1="18" y1="59" x2="18" y2="5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E293B"/>
+      <stop offset=".28" stop-color="#475569"/>
+      <stop offset=".58" stop-color="#94A3B8"/>
+      <stop offset=".82" stop-color="#E2E8F0"/>
+      <stop offset=".94" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="halta-arch" x1="19.5" y1="32" x2="43.5" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#090E1A"/>
+      <stop offset=".26" stop-color="#1E293B"/>
+      <stop offset=".62" stop-color="#64748B"/>
+      <stop offset=".88" stop-color="#CBD5E1"/>
+      <stop offset="1" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="halta-leg" x1="45" y1="59" x2="45" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E293B"/>
+      <stop offset=".3" stop-color="#4F6078"/>
+      <stop offset=".62" stop-color="#9AA9BE"/>
+      <stop offset=".85" stop-color="#E2E8F0"/>
+      <stop offset=".95" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="halta-head" x1="51" y1="19" x2="51" y2="5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9A2208"/>
+      <stop offset=".38" stop-color="#F97316"/>
+      <stop offset=".78" stop-color="#FDE047"/>
+      <stop offset=".95" stop-color="#FEF9C3"/>
+      <stop offset="1" stop-color="#FBBF24"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#halta-arch)" d="M21 28.8C25.5 25.4 30.9 24 37.3 24H41.5C43.5 24 45 25.5 45.5 28.5L40.7 37.2C38.3 35.4 35.3 34.8 31.7 34.8C26.9 34.8 23 36.8 19.3 40.4L21 28.8Z"/>
+  <path fill="url(#halta-stem)" d="M17.7 5H25.3C27.3 5 28.3 6.4 27.9 8.8L20.7 48.8C19.5 55 15.7 59 10.1 59H7.5C5.5 59 4.7 57.6 5.1 55.4L12.9 11.4C13.7 7.2 15.3 5 17.7 5Z"/>
+  <path fill="url(#halta-leg)" d="M43.3 24H38.9C41 24.6 42 27 41.3 31.2L37.9 48.8C36.7 55 39.9 59 45.5 59H47.3C49.3 59 50.3 57.6 50.7 55.4L54.1 37C55.3 29.4 50.7 24 43.3 24Z"/>
+  <path fill="url(#halta-head)" d="M45.6 5H57.6C59.6 5 60.6 7.1 59.3 8.7L51.5 18C50.5 19.2 48.6 19.2 47.7 17.9L43.4 8.6C42.5 7 43.6 5 45.6 5Z"/>
+</svg>
