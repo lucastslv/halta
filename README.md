@@ -59,3 +59,7 @@ cargo test
 # Full workspace test suite (including headless Rune GUI, geometry, and state tests)
 cargo test --workspace
 ```
+
+## License
+
+Copyright 2026 Lucas Telles da Silva. Licensed under the [Apache License, Version 2.0](LICENSE).
