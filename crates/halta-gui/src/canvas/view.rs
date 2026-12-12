@@ -782,7 +782,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 .doc
                 .mutate(|m| m.create_state_at(world.x as f64, world.y as f64));
             s.on_machine_mutated();
-            s.select_entity(Selection::State(new_id));
+            s.select_new_entity(Selection::State(new_id));
             s.set_notice(format!("Estado q{new_id} criado"), false);
             tx.instant();
         }
@@ -795,7 +795,7 @@ fn handle_primary_down(s: &mut HaltaState, local: Vec2, world: Vec2, tx: &mut Tx
                 m.notes().len() - 1
             });
             s.on_machine_mutated();
-            s.select_entity(Selection::Note(idx));
+            s.select_new_entity(Selection::Note(idx));
             s.set_notice("Nota adicionada", false);
             tx.instant();
         }
@@ -1029,7 +1029,7 @@ fn create_default_transition(s: &mut HaltaState, from: StateId, to: StateId) {
     });
     s.on_machine_mutated();
     if let Some(idx) = idx_opt {
-        s.select_new_transition(idx);
+        s.select_new_entity(Selection::Transition(idx));
         s.set_notice(format!("Transição q{from} → q{to} adicionada"), false);
     }
 }
@@ -1145,7 +1145,7 @@ fn render_context_menu(state: &HaltaState, menu: ContextMenuState) -> El {
                             .doc
                             .mutate(|m| m.create_state_at(world.x as f64, world.y as f64));
                         s.on_machine_mutated();
-                        s.canvas.selection = Selection::State(id);
+                        s.select_new_entity(Selection::State(id));
                         s.canvas.context_menu = None;
                     },
                 ))
@@ -1161,7 +1161,7 @@ fn render_context_menu(state: &HaltaState, menu: ContextMenuState) -> El {
                             m.notes().len() - 1
                         });
                         s.on_machine_mutated();
-                        s.canvas.selection = Selection::Note(idx);
+                        s.select_new_entity(Selection::Note(idx));
                         s.canvas.context_menu = None;
                     },
                 ))

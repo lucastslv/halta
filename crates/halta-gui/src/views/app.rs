@@ -230,13 +230,13 @@ impl HaltaState {
         self.inspector.sync_for_selection(&self.doc, sel, true);
     }
 
-    /// Selects a newly created transition and opens the Inspector tab for immediate editing.
-    pub fn select_new_transition(&mut self, idx: usize) {
-        self.canvas.selection = Selection::Transition(idx);
+    /// Selects a newly created entity (state, transition, or note), ensures the
+    /// Inspector panel is visible on the `Inspetor` tab, and synchronizes its fields.
+    pub fn select_new_entity(&mut self, sel: Selection) {
+        self.canvas.selection = sel;
         self.show_inspector = true;
         self.inspector.tab = InspectorTab::Inspector;
-        self.inspector
-            .sync_for_selection(&self.doc, Selection::Transition(idx), true);
+        self.inspector.sync_for_selection(&self.doc, sel, true);
     }
 
     pub fn load_example(&mut self, filename: &str, xml: &str, sample_inputs: &[&str]) {

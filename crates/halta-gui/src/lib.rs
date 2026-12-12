@@ -576,4 +576,76 @@ mod tests {
         rt.frame(3.0 / 60.0);
         assert_eq!(rt.cursor(), Cursor::Default);
     }
+
+    #[test]
+    fn adding_state_note_or_transition_switches_to_inspector_tab() {
+        use crate::canvas::view::{EditorTool, Selection};
+        use crate::views::inspector::InspectorTab;
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut initial = HaltaState::default_demo();
+        initial.inspector.tab = InspectorTab::Analysis;
+        initial.show_inspector = false;
+
+        let mut rt = Runtime::new(initial, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        // 1. Add a state -> opens Inspector panel on the Inspector tab.
+        let (ts_x, ts_y) = rt.find("tool-state").unwrap();
+        rt.pointer_down(ts_x, ts_y);
+        rt.pointer_up(ts_x, ts_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.canvas.tool, EditorTool::AddState);
+
+        rt.pointer_down(140.0, 180.0);
+        rt.pointer_up(140.0, 180.0);
+        rt.frame(2.0 / 60.0);
+        assert!(rt.state.show_inspector);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Inspector);
+        assert!(matches!(rt.state.canvas.selection, Selection::State(_)));
+
+        // 2. Switch to Config tab, then add a note -> jumps back to Inspector tab.
+        let (cf_x, cf_y) = rt.find("tab-config").unwrap();
+        rt.pointer_down(cf_x, cf_y);
+        rt.pointer_up(cf_x, cf_y);
+        rt.frame(3.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Config);
+
+        let (tn_x, tn_y) = rt.find("tool-note").unwrap();
+        rt.pointer_down(tn_x, tn_y);
+        rt.pointer_up(tn_x, tn_y);
+        rt.frame(4.0 / 60.0);
+
+        rt.pointer_down(180.0, 240.0);
+        rt.pointer_up(180.0, 240.0);
+        rt.frame(5.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Inspector);
+        assert!(matches!(rt.state.canvas.selection, Selection::Note(_)));
+
+        // 3. Switch to Trace tab, then add a transition -> jumps back to Inspector tab.
+        let (tr_x, tr_y) = rt.find("tab-trace").unwrap();
+        rt.pointer_down(tr_x, tr_y);
+        rt.pointer_up(tr_x, tr_y);
+        rt.frame(6.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Trace);
+
+        let (tt_x, tt_y) = rt.find("tool-trans").unwrap();
+        rt.pointer_down(tt_x, tt_y);
+        rt.pointer_up(tt_x, tt_y);
+        rt.frame(7.0 / 60.0);
+
+        let (q0_x, q0_y) = rt.find("st-0").unwrap();
+        let (q1_x, q1_y) = rt.find("st-1").unwrap();
+        rt.pointer_down(q0_x, q0_y);
+        rt.pointer_up(q0_x, q0_y);
+        rt.frame(8.0 / 60.0);
+        rt.pointer_down(q1_x, q1_y);
+        rt.pointer_up(q1_x, q1_y);
+        rt.frame(9.0 / 60.0);
+        assert_eq!(rt.state.inspector.tab, InspectorTab::Inspector);
+        assert!(matches!(rt.state.canvas.selection, Selection::Transition(_)));
+    }
 }
