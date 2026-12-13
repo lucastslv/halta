@@ -6,7 +6,9 @@ pub mod state;
 pub mod theme;
 pub mod views;
 
-use rune::{App, AppSpec, Titlebar};
+use rune::{App, AppSpec};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Titlebar;
 
 use crate::views::app::{AppMode, HaltaState, on_key, poll, view};
 
@@ -127,9 +129,10 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             view,
         )
     };
-    App::new(spec)
-        .titlebar(Titlebar::new(32.0).own_frame(true))
-        .with_state(initial)
+    let app = App::new(spec);
+    #[cfg(not(target_arch = "wasm32"))]
+    let app = app.titlebar(Titlebar::new(32.0).own_frame(true));
+    app.with_state(initial)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

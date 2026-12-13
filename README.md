@@ -50,6 +50,24 @@ cargo run -p halta-gui -- tests/fixtures/tm_1tape_anbn.jff
 cargo run -p halta-gui -- --scene simulator --snap simulator.png
 ```
 
+### WebAssembly (Browser)
+
+Requires the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` matching the version in `Cargo.lock`:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+# Build dual-GPU release bundle (WebGPU primary + WebGL2 fallback) into dist/
+./scripts/build-web.sh
+
+# Build and serve locally at http://127.0.0.1:8080/
+./scripts/build-web.sh --serve
+
+# Fast dev build (single WebGPU or WebGL2 bundle)
+./scripts/build-web.sh --dev --webgpu --serve
+```
+
 ### Tests
 
 ```bash

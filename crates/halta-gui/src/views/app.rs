@@ -679,6 +679,7 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Key::Command('q') => {
             tx.close_window();
             return true;
@@ -1110,12 +1111,16 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
                 }))
                 .child(menu_action("ex-pat", None, "Padrões e variáveis", "", true, |s, _| {
                     s.load_example("tm_1tape_patterns.jff", EXAMPLE_PATTERNS, &["ab"]);
-                }))
-                .child(menu_sep())
-                .child(menu_action("mi-quit", None, "Sair", "Ctrl+Q", true, |s, tx| {
-                    s.open_menu = None;
-                    tx.close_window();
                 }));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                popup = popup
+                    .child(menu_sep())
+                    .child(menu_action("mi-quit", None, "Sair", "Ctrl+Q", true, |s, tx| {
+                        s.open_menu = None;
+                        tx.close_window();
+                    }));
+            }
         }
         MenuId::Edit => {
             let tool = state.canvas.tool;
