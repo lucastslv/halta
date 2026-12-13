@@ -126,7 +126,14 @@ build_variant() {
     local wasm_out="${OUT_DIR}/${out_name}_bg.wasm"
     if [[ "$PROFILE" != "dev" ]] && command -v wasm-opt >/dev/null 2>&1; then
         echo "==> Optimizing ${wasm_out} with wasm-opt -Oz..."
-        wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int "$wasm_out" -o "${wasm_out}.opt"
+        wasm-opt -Oz \
+            --enable-bulk-memory \
+            --enable-nontrapping-float-to-int \
+            --enable-reference-types \
+            --enable-sign-ext \
+            --enable-mutable-globals \
+            --enable-multivalue \
+            "$wasm_out" -o "${wasm_out}.opt"
         mv "${wasm_out}.opt" "$wasm_out"
     fi
 }
