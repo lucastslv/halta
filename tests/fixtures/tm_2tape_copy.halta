@@ -1,0 +1,129 @@
+{
+  "format": "halta",
+  "version": 1,
+  "meta": {
+    "title": "Cópia em 2 fitas",
+    "description": "Copia uma palavra binária da fita 1 para a fita 2 e rebobina a fita 2.",
+    "author": "Halta"
+  },
+  "machine": {
+    "tapes": 2,
+    "initial": 0,
+    "finals": [2],
+    "states": [
+      {
+        "id": 0,
+        "name": "q0",
+        "label": "copy",
+        "x": 100.0,
+        "y": 120.0
+      },
+      {
+        "id": 1,
+        "name": "q1",
+        "label": "rewind",
+        "x": 280.0,
+        "y": 120.0
+      },
+      {
+        "id": 2,
+        "name": "q2",
+        "label": "done",
+        "x": 460.0,
+        "y": 120.0
+      }
+    ],
+    "transitions": [
+      {
+        "from": 0,
+        "to": 0,
+        "ops": [
+          { "read": "0", "write": "0", "move": "R" },
+          { "read": "", "write": "0", "move": "R" }
+        ]
+      },
+      {
+        "from": 0,
+        "to": 0,
+        "ops": [
+          { "read": "1", "write": "1", "move": "R" },
+          { "read": "", "write": "1", "move": "R" }
+        ]
+      },
+      {
+        "from": 0,
+        "to": 1,
+        "control": [190.5, 92.25],
+        "ops": [
+          { "read": "", "write": "", "move": "S" },
+          { "read": "", "write": "", "move": "L" }
+        ]
+      },
+      {
+        "from": 1,
+        "to": 1,
+        "ops": [
+          { "read": "", "write": "", "move": "S" },
+          { "read": "0", "write": "0", "move": "L" }
+        ]
+      },
+      {
+        "from": 1,
+        "to": 1,
+        "ops": [
+          { "read": "", "write": "", "move": "S" },
+          { "read": "1", "write": "1", "move": "L" }
+        ]
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "ops": [
+          { "read": "", "write": "", "move": "S" },
+          { "read": "", "write": "", "move": "R" }
+        ]
+      }
+    ],
+    "notes": [
+      {
+        "text": "A fita 2 inicia vazia e recebe a cópia de w.",
+        "x": 100.0,
+        "y": 210.0
+      }
+    ]
+  },
+  "simulation": {
+    "accept_by_final_state": true,
+    "accept_by_halting": false,
+    "allow_transitions_from_final_state": false,
+    "allow_stay": true,
+    "max_steps": 5000,
+    "max_configurations": 50000,
+    "deduplicate_visited": true,
+    "negation_else_priority": true
+  },
+  "tests": [
+    {
+      "name": "binário simples",
+      "comment": "copia 101 para a fita 2",
+      "inputs": ["101", ""],
+      "expected": "accepted",
+      "expected_outputs": ["", "101"]
+    },
+    {
+      "name": "palavra vazia",
+      "inputs": ["", ""],
+      "expected": "accepted",
+      "expected_outputs": ["", ""]
+    },
+    {
+      "name": "símbolo fora do alfabeto",
+      "inputs": ["1a0", ""],
+      "expected": "rejected"
+    }
+  ],
+  "view": {
+    "pan": [32.5, 48.0],
+    "zoom": 1.15
+  }
+}

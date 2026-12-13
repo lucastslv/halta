@@ -4,6 +4,7 @@
 //! - `Config`: `SimulationConfig` flags and step/configuration limits
 //! - `Trace`: scrollable computation trace inspector
 
+use halta::project::ProjectFormat;
 use halta::turing::{
     BLANK, ConfigStatus, Direction, ReadPattern, StateId, TapeOperation, TuringMachine,
     WriteAction,
@@ -35,6 +36,9 @@ pub struct InspectorState {
     pub note_text: TextEdit,
     pub cfg_max_steps: TextEdit,
     pub cfg_max_configs: TextEdit,
+    pub meta_title: TextEdit,
+    pub meta_author: TextEdit,
+    pub meta_description: TextEdit,
     pub error_msg: Option<String>,
     synced_selection: Selection,
     synced_doc_version: u64,
@@ -52,6 +56,9 @@ impl InspectorState {
             note_text: TextEdit::new(""),
             cfg_max_steps: TextEdit::new(doc.sim_config.max_steps.to_string()),
             cfg_max_configs: TextEdit::new(doc.sim_config.max_configurations.to_string()),
+            meta_title: TextEdit::new(doc.meta.title.clone().unwrap_or_default()),
+            meta_author: TextEdit::new(doc.meta.author.clone().unwrap_or_default()),
+            meta_description: TextEdit::new(doc.meta.description.clone().unwrap_or_default()),
             error_msg: None,
             synced_selection: Selection::None,
             synced_doc_version: doc.version,
@@ -61,6 +68,9 @@ impl InspectorState {
     pub fn sync_config_inputs(&mut self, doc: &DocumentModel) {
         self.cfg_max_steps = TextEdit::new(doc.sim_config.max_steps.to_string());
         self.cfg_max_configs = TextEdit::new(doc.sim_config.max_configurations.to_string());
+        self.meta_title = TextEdit::new(doc.meta.title.clone().unwrap_or_default());
+        self.meta_author = TextEdit::new(doc.meta.author.clone().unwrap_or_default());
+        self.meta_description = TextEdit::new(doc.meta.description.clone().unwrap_or_default());
     }
 
     /// Synchronizes editor inputs whenever the selected entity or document changes.
@@ -220,6 +230,29 @@ pub fn apply_config_limits(s: &mut HaltaState) {
     s.batch.clear_results();
     s.inspector.error_msg = None;
     s.set_notice("Limites de simulação atualizados", false);
+}
+
+/// Applies edited project metadata (`title`, `author`, `description`) onto `doc.meta`.
+pub fn apply_project_meta(s: &mut HaltaState) {
+    let title = trim_to_option(&s.inspector.meta_title.text);
+    let author = trim_to_option(&s.inspector.meta_author.text);
+    let description = trim_to_option(&s.inspector.meta_description.text);
+    s.doc.update_meta(|m| {
+        m.title = title;
+        m.author = author;
+        m.description = description;
+    });
+    s.inspector.error_msg = None;
+    s.set_notice("Metadados do projeto atualizados", false);
+}
+
+fn trim_to_option(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// Renders the right-hand Inspector panel.
@@ -959,9 +992,68 @@ fn render_config_tab(state: &HaltaState) -> El {
         panel = panel.child(error_banner(err));
     }
 
-    panel.child(primary_btn("cfg-apply-limits", "Aplicar Limites", |s: &mut HaltaState| {
-        apply_config_limits(s);
-    }))
+    panel = panel
+        .child(primary_btn("cfg-apply-limits", "Aplicar Limites", |s: &mut HaltaState| {
+            apply_config_limits(s);
+        }))
+        .child(theme::h_groove())
+        .child(section_title("Projeto (.halta)"))
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(field_label("Título"))
+                .child(single_line_field(
+                    "meta-title",
+                    "Título do projeto",
+                    &state.inspector.meta_title,
+                    "Ex.: Cópia em 2 fitas",
+                    |s: &mut HaltaState| &mut s.inspector.meta_title,
+                    |s: &mut HaltaState, _: &mut Tx| apply_project_meta(s),
+                )),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(field_label("Autor"))
+                .child(single_line_field(
+                    "meta-author",
+                    "Autor",
+                    &state.inspector.meta_author,
+                    "Opcional",
+                    |s: &mut HaltaState| &mut s.inspector.meta_author,
+                    |s: &mut HaltaState, _: &mut Tx| apply_project_meta(s),
+                )),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(field_label("Descrição"))
+                .child(single_line_field(
+                    "meta-desc",
+                    "Descrição",
+                    &state.inspector.meta_description,
+                    "Descrição curta da máquina",
+                    |s: &mut HaltaState| &mut s.inspector.meta_description,
+                    |s: &mut HaltaState, _: &mut Tx| apply_project_meta(s),
+                )),
+        )
+        .child(primary_btn("meta-apply", "Aplicar Metadados", |s: &mut HaltaState| {
+            apply_project_meta(s);
+        }));
+
+    if state.doc.format == ProjectFormat::Jff {
+        panel = panel.child(
+            text("Nota: arquivos .jff não salvam metadados, testes ou config. de simulação. Use Salvar Como (.halta) para preservá-los.")
+                .font(theme::FONT_SMALL)
+                .color(theme::text_secondary())
+                .wrap(),
+        );
+    }
+
+    panel
 }
 
 // ---------------------------------------------------------------------------

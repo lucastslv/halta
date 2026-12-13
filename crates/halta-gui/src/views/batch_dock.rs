@@ -1,6 +1,7 @@
 //! Multiple Run (batch execution) dock view with editable multi-tape test table,
 //! TXT/TSV import, background execution, and one-click jump into the step simulator.
 
+use halta::project::{ExpectedOutcome, ProjectFormat};
 use halta::turing::RunOutcome;
 use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
 
@@ -12,6 +13,7 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
     let tape_count = state.doc.machine.tape_count().max(1);
     let is_running = state.batch.is_running;
     let (acc, rej, lim) = state.batch.summary_counts();
+    let (assert_pass, assert_fail) = state.batch.assertion_counts();
     let total_done = acc + rej + lim;
 
     // Top action bar
@@ -108,6 +110,22 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                 theme::warning_fg(),
             ));
         }
+        if assert_pass + assert_fail > 0 {
+            summary = summary.child(summary_pill(
+                "sum-assert",
+                format!("{assert_pass}/{} OK", assert_pass + assert_fail),
+                if assert_fail == 0 {
+                    theme::success_bg()
+                } else {
+                    theme::danger_bg()
+                },
+                if assert_fail == 0 {
+                    theme::success_fg()
+                } else {
+                    theme::danger_fg()
+                },
+            ));
+        }
     } else {
         summary = summary.child(
             text(format!("{} caso(s)", state.batch.rows.len()))
@@ -146,7 +164,8 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
     }
 
     header = header
-        .child(header_cell("Resultado", 104.0))
+        .child(header_cell("Esperado", 88.0))
+        .child(header_cell("Resultado", 118.0))
         .child(header_cell("Passos", 64.0))
         .child(
             el().grow(1.0)
@@ -177,6 +196,7 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
         for (row_idx, batch_row) in state.batch.rows.iter().enumerate() {
             let row_id = batch_row.id;
 
+            let assert_res = batch_row.assertion_result();
             let outcome_el = match &batch_row.result {
                 Some(entry) => {
                     let (bg, fg, label) = match entry.result.outcome {
@@ -186,12 +206,26 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                             (theme::warning_bg(), theme::warning_fg(), "Limite")
                         }
                     };
-                    el().px(6.0)
-                        .py(2.0)
-                        .radius(2.0)
-                        .fill(bg)
-                        .border(1.0, fg)
-                        .child(text(label).font(theme::FONT_BADGE).color(fg))
+                    let mut badge_row = row().gap(4.0).center_y().child(
+                        el().px(6.0)
+                            .py(2.0)
+                            .radius(2.0)
+                            .fill(bg)
+                            .border(1.0, fg)
+                            .child(text(label).font(theme::FONT_BADGE).color(fg)),
+                    );
+                    if let Some(passed) = assert_res {
+                        badge_row = badge_row.child(
+                            text(if passed { "✓" } else { "✗" })
+                                .font(theme::FONT_LABEL)
+                                .color(if passed {
+                                    theme::success_fg()
+                                } else {
+                                    theme::danger_fg()
+                                }),
+                        );
+                    }
+                    badge_row
                 }
                 None => el().child(
                     text("—")
@@ -199,6 +233,29 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                         .color(theme::text_muted()),
                 ),
             };
+
+            let (exp_label, exp_color) = match batch_row.expected {
+                None => ("—", theme::text_muted()),
+                Some(ExpectedOutcome::Accepted) => ("Aceita", theme::success_fg()),
+                Some(ExpectedOutcome::Rejected) => ("Rejeita", theme::danger_fg()),
+                Some(ExpectedOutcome::LimitExceeded) => ("Limite", theme::warning_fg()),
+            };
+            let expected_btn = theme::raised_surface(
+                el().key(format!("batch-exp-{row_id}"))
+                    .role("button")
+                    .w(78.0)
+                    .h(22.0)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut HaltaState| {
+                        s.batch.cycle_expected(row_idx);
+                        if s.doc.format == ProjectFormat::Halta {
+                            s.doc.dirty = true;
+                        }
+                    })
+                    .child(text(exp_label).font(theme::FONT_SMALL).color(exp_color)),
+            )
+            .hover(theme::chrome_light());
 
             let steps_txt = batch_row
                 .result
@@ -267,6 +324,9 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                                     if let Some(r) = s.batch.rows.get_mut(row_idx) {
                                         r.result = None;
                                     }
+                                    if s.doc.format == ProjectFormat::Halta {
+                                        s.doc.dirty = true;
+                                    }
                                     &mut s.batch.rows[row_idx].inputs[t]
                                 })
                                 .on_submit(|s: &mut HaltaState, _: &mut Tx| {
@@ -280,7 +340,8 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
             }
 
             line = line
-                .child(el().w(104.0).child(outcome_el))
+                .child(el().w(88.0).child(expected_btn))
+                .child(el().w(118.0).child(outcome_el))
                 .child(
                     el().w(64.0).child(
                         text(steps_txt)
@@ -332,6 +393,9 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                                 .cursor(Cursor::Pointer)
                                 .on_press(move |s: &mut HaltaState| {
                                     s.batch.remove_row(row_idx);
+                                    if s.doc.format == ProjectFormat::Halta {
+                                        s.doc.dirty = true;
+                                    }
                                 })
                                 .child(
                                     text("✕")

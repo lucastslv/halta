@@ -1,34 +1,50 @@
-//! Non-interactive CLI for running, batch-testing, and validating Turing Machines.
+//! Non-interactive CLI for running, batch-testing, validating, analyzing, and converting
+//! Turing Machines in `.halta` and `.jff` formats.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use halta::jff::parse_file;
+use halta::project::{ProjectFormat, load_file, save_file};
 use halta::turing::{
-    Configuration, DEFAULT_MAX_CONFIGURATIONS, DEFAULT_MAX_STEPS, RunOutcome, SimulationConfig,
-    StateId, TuringMachine, analyze_machine, run_batch, run_fast, validate_machine,
+    Configuration, RunOutcome, SimulationConfig, StateId, TuringMachine, analyze_machine,
+    run_batch, run_fast, validate_machine,
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "halta",
     version,
-    about = "Educational single-tape and multi-tape Turing Machine simulator (.jff compatible)"
+    about = "Educational single-tape and multi-tape Turing Machine simulator (.halta and .jff)"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliFormat {
+    Halta,
+    Jff,
+}
+
+impl From<CliFormat> for ProjectFormat {
+    fn from(value: CliFormat) -> Self {
+        match value {
+            CliFormat::Halta => Self::Halta,
+            CliFormat::Jff => Self::Jff,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run a single input (or multi-tape input tuple) on a `.jff` Turing Machine.
+    /// Run a single input (or multi-tape input tuple) on a `.halta` or `.jff` Turing Machine.
     Run {
-        /// Path to the `.jff` machine definition.
+        /// Path to the `.halta` or `.jff` machine definition.
         file: PathBuf,
 
         /// Tape input string (repeatable for multi-tape machines; single value populates tape 1).
@@ -43,14 +59,15 @@ enum Command {
         sim: SimArgs,
     },
 
-    /// Run a batch of test inputs from a file (or `-` for stdin).
+    /// Run a batch of test inputs from an external file/stdin, or run embedded `.halta` tests.
     Batch {
-        /// Path to the `.jff` machine definition.
+        /// Path to the `.halta` or `.jff` machine definition.
         file: PathBuf,
 
-        /// Path to an inputs file (one case per line), or `-` to read from stdin.
+        /// Path to an inputs file (one case per line), or `-` for stdin.
+        /// Omit to run embedded `tests` from a `.halta` project file.
         #[arg(short, long)]
-        inputs: PathBuf,
+        inputs: Option<PathBuf>,
 
         /// Column delimiter separating multi-tape inputs on each line.
         #[arg(short, long, default_value_t = '\t')]
@@ -64,9 +81,9 @@ enum Command {
         sim: SimArgs,
     },
 
-    /// Parse and validate a `.jff` Turing Machine without running it.
+    /// Parse and validate a `.halta` or `.jff` Turing Machine without running it.
     Validate {
-        /// Path to the `.jff` machine definition.
+        /// Path to the `.halta` or `.jff` machine definition.
         file: PathBuf,
 
         /// Allow transitions leaving final states.
@@ -80,7 +97,7 @@ enum Command {
 
     /// Run static analysis (non-determinism, unreachable states, useless states) and validation.
     Analyze {
-        /// Path to the `.jff` machine definition.
+        /// Path to the `.halta` or `.jff` machine definition.
         file: PathBuf,
 
         /// Flag overlaps between specific transitions and `!` fallback transitions as non-deterministic.
@@ -95,13 +112,26 @@ enum Command {
         #[arg(long)]
         disallow_stay: bool,
     },
+
+    /// Convert between `.halta` (JSON) and `.jff` (JFLAP XML) formats.
+    Convert {
+        /// Input `.halta` or `.jff` file path.
+        input: PathBuf,
+
+        /// Output file path.
+        output: PathBuf,
+
+        /// Explicit target format (defaults to inferring from output file extension).
+        #[arg(long, value_enum)]
+        to: Option<CliFormat>,
+    },
 }
 
 #[derive(Debug, Args)]
 struct SimArgs {
-    /// Accept configurations reaching a final state (default: true).
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    accept_by_final_state: bool,
+    /// Accept configurations reaching a final state.
+    #[arg(long, action = clap::ArgAction::Set)]
+    accept_by_final_state: Option<bool>,
 
     /// Accept configurations that halt with zero applicable transitions.
     #[arg(long)]
@@ -116,12 +146,12 @@ struct SimArgs {
     disallow_stay: bool,
 
     /// Maximum transition depth before stopping with LimitExceeded.
-    #[arg(long, default_value_t = DEFAULT_MAX_STEPS)]
-    max_steps: usize,
+    #[arg(long)]
+    max_steps: Option<usize>,
 
     /// Maximum configurations generated in BFS before stopping with LimitExceeded.
-    #[arg(long, default_value_t = DEFAULT_MAX_CONFIGURATIONS)]
-    max_configs: usize,
+    #[arg(long)]
+    max_configs: Option<usize>,
 
     /// Deduplicate visited configurations during BFS.
     #[arg(long)]
@@ -132,18 +162,35 @@ struct SimArgs {
     no_negation_priority: bool,
 }
 
-impl From<&SimArgs> for SimulationConfig {
-    fn from(args: &SimArgs) -> Self {
-        Self {
-            accept_by_final_state: args.accept_by_final_state,
-            accept_by_halting: args.accept_by_halting,
-            allow_transitions_from_final_state: args.allow_transitions_from_final_state,
-            allow_stay: !args.disallow_stay,
-            max_steps: args.max_steps,
-            max_configurations: args.max_configs,
-            deduplicate_visited: args.deduplicate,
-            negation_else_priority: !args.no_negation_priority,
+impl SimArgs {
+    /// Applies explicit CLI overrides on top of a base [`SimulationConfig`] (e.g. from `.halta`).
+    fn apply_to(&self, base: &SimulationConfig) -> SimulationConfig {
+        let mut cfg = base.clone();
+        if let Some(v) = self.accept_by_final_state {
+            cfg.accept_by_final_state = v;
         }
+        if self.accept_by_halting {
+            cfg.accept_by_halting = true;
+        }
+        if self.allow_transitions_from_final_state {
+            cfg.allow_transitions_from_final_state = true;
+        }
+        if self.disallow_stay {
+            cfg.allow_stay = false;
+        }
+        if let Some(v) = self.max_steps {
+            cfg.max_steps = v;
+        }
+        if let Some(v) = self.max_configs {
+            cfg.max_configurations = v;
+        }
+        if self.deduplicate {
+            cfg.deduplicate_visited = true;
+        }
+        if self.no_negation_priority {
+            cfg.negation_else_priority = false;
+        }
+        cfg
     }
 }
 
@@ -166,10 +213,11 @@ fn execute(cli: Cli) -> Result<(), String> {
             trace,
             sim,
         } => {
-            let machine = parse_file(&file).map_err(|e| e.to_string())?;
+            let (project, _) = load_file(&file).map_err(|e| e.to_string())?;
+            let machine = &project.machine;
             let tape_inputs = normalize_inputs(inputs, machine.tape_count())?;
-            let config = SimulationConfig::from(&sim);
-            let result = run_fast(&machine, &tape_inputs, &config).map_err(|e| e.to_string())?;
+            let config = sim.apply_to(&project.simulation);
+            let result = run_fast(machine, &tape_inputs, &config).map_err(|e| e.to_string())?;
 
             println!("Outcome: {}", outcome_label(result.outcome));
             println!(
@@ -185,7 +233,7 @@ fn execute(cli: Cli) -> Result<(), String> {
 
             if trace && !result.trace.is_empty() {
                 println!("\nTrace:");
-                print_trace(&machine, &result.trace);
+                print_trace(machine, &result.trace);
             }
 
             Ok(())
@@ -198,17 +246,87 @@ fn execute(cli: Cli) -> Result<(), String> {
             trace,
             sim,
         } => {
-            let machine = parse_file(&file).map_err(|e| e.to_string())?;
-            let config = SimulationConfig::from(&sim);
-            let cases = read_batch_cases(&inputs, delimiter, machine.tape_count())?;
-            let entries = run_batch(&machine, &cases, &config).map_err(|e| e.to_string())?;
+            let (project, format) = load_file(&file).map_err(|e| e.to_string())?;
+            let machine = &project.machine;
+            let config = sim.apply_to(&project.simulation);
 
-            for (idx, entry) in entries.iter().enumerate() {
+            if let Some(inputs_path) = inputs {
+                let cases = read_batch_cases(&inputs_path, delimiter, machine.tape_count())?;
+                let entries = run_batch(machine, &cases, &config).map_err(|e| e.to_string())?;
+
+                for (idx, entry) in entries.iter().enumerate() {
+                    let outcome = outcome_label(entry.result.outcome);
+                    match &entry.result.outputs {
+                        Some(outputs) => println!(
+                            "Case {}: inputs={:?} -> {} (steps={}, configs={}) | outputs={:?}",
+                            idx + 1,
+                            entry.inputs,
+                            outcome,
+                            entry.result.steps,
+                            entry.result.configurations_generated,
+                            outputs
+                        ),
+                        None => println!(
+                            "Case {}: inputs={:?} -> {} (steps={}, configs={})",
+                            idx + 1,
+                            entry.inputs,
+                            outcome,
+                            entry.result.steps,
+                            entry.result.configurations_generated
+                        ),
+                    }
+
+                    if trace && !entry.result.trace.is_empty() {
+                        print_trace(machine, &entry.result.trace);
+                    }
+                }
+
+                return Ok(());
+            }
+
+            if project.tests.is_empty() {
+                return Err(match format {
+                    ProjectFormat::Halta => {
+                        format!(
+                            "'{}' has no embedded tests (pass --inputs <file> to run external cases)",
+                            file.display()
+                        )
+                    }
+                    ProjectFormat::Jff => {
+                        "'.jff' files do not store embedded tests (pass --inputs <file>)"
+                            .to_string()
+                    }
+                });
+            }
+
+            let cases: Vec<Vec<String>> = project.tests.iter().map(|t| t.inputs.clone()).collect();
+            let entries = run_batch(machine, &cases, &config).map_err(|e| e.to_string())?;
+
+            let mut passed = 0usize;
+            let mut failed = 0usize;
+
+            for (idx, (tc, entry)) in project.tests.iter().zip(entries.iter()).enumerate() {
                 let outcome = outcome_label(entry.result.outcome);
+                let label = match &tc.name {
+                    Some(name) => format!("Case {} ({name})", idx + 1),
+                    None => format!("Case {}", idx + 1),
+                };
+                let check = tc.check(entry.result.outcome, entry.result.outputs.as_deref());
+                let badge = match check {
+                    Some(true) => {
+                        passed += 1;
+                        " [PASS]"
+                    }
+                    Some(false) => {
+                        failed += 1;
+                        " [FAIL]"
+                    }
+                    None => "",
+                };
+
                 match &entry.result.outputs {
                     Some(outputs) => println!(
-                        "Case {}: inputs={:?} -> {} (steps={}, configs={}) | outputs={:?}",
-                        idx + 1,
+                        "{label}{badge}: inputs={:?} -> {} (steps={}, configs={}) | outputs={:?}",
                         entry.inputs,
                         outcome,
                         entry.result.steps,
@@ -216,8 +334,7 @@ fn execute(cli: Cli) -> Result<(), String> {
                         outputs
                     ),
                     None => println!(
-                        "Case {}: inputs={:?} -> {} (steps={}, configs={})",
-                        idx + 1,
+                        "{label}{badge}: inputs={:?} -> {} (steps={}, configs={})",
                         entry.inputs,
                         outcome,
                         entry.result.steps,
@@ -225,9 +342,29 @@ fn execute(cli: Cli) -> Result<(), String> {
                     ),
                 }
 
-                if trace && !entry.result.trace.is_empty() {
-                    print_trace(&machine, &entry.result.trace);
+                if check == Some(false) {
+                    if let Some(exp) = tc.expected {
+                        println!("  expected outcome: {exp}");
+                    }
+                    if let Some(exp_out) = &tc.expected_outputs {
+                        println!("  expected outputs: {exp_out:?}");
+                    }
                 }
+
+                if trace && !entry.result.trace.is_empty() {
+                    print_trace(machine, &entry.result.trace);
+                }
+            }
+
+            if passed + failed > 0 {
+                println!(
+                    "Summary: {passed} passed, {failed} failed (total {} case(s))",
+                    project.tests.len()
+                );
+            }
+
+            if failed > 0 {
+                return Err(format!("{failed} embedded test case(s) failed"));
             }
 
             Ok(())
@@ -238,13 +375,16 @@ fn execute(cli: Cli) -> Result<(), String> {
             allow_transitions_from_final_state,
             disallow_stay,
         } => {
-            let machine = parse_file(&file).map_err(|e| e.to_string())?;
-            let config = SimulationConfig {
-                allow_transitions_from_final_state,
-                allow_stay: !disallow_stay,
-                ..SimulationConfig::default()
-            };
-            validate_machine(&machine, &config, None).map_err(|e| e.to_string())?;
+            let (project, format) = load_file(&file).map_err(|e| e.to_string())?;
+            let machine = &project.machine;
+            let mut config = project.simulation.clone();
+            if allow_transitions_from_final_state {
+                config.allow_transitions_from_final_state = true;
+            }
+            if disallow_stay {
+                config.allow_stay = false;
+            }
+            validate_machine(machine, &config, None).map_err(|e| e.to_string())?;
 
             let initial = machine
                 .initial_state()
@@ -257,6 +397,10 @@ fn execute(cli: Cli) -> Result<(), String> {
                 .collect();
 
             println!("Valid Turing Machine: {}", file.display());
+            println!("Format: .{}", format.extension());
+            if let Some(title) = project.meta.normalized_title() {
+                println!("Title: {title}");
+            }
             println!(
                 "Type: {}",
                 if machine.has_building_blocks() {
@@ -276,6 +420,9 @@ fn execute(cli: Cli) -> Result<(), String> {
             if !machine.notes().is_empty() {
                 println!("Notes: {}", machine.notes().len());
             }
+            if !project.tests.is_empty() {
+                println!("Embedded tests: {}", project.tests.len());
+            }
 
             Ok(())
         }
@@ -286,14 +433,22 @@ fn execute(cli: Cli) -> Result<(), String> {
             allow_transitions_from_final_state,
             disallow_stay,
         } => {
-            let machine = parse_file(&file).map_err(|e| e.to_string())?;
-            let config = SimulationConfig {
-                allow_transitions_from_final_state,
-                allow_stay: !disallow_stay,
-                ..SimulationConfig::default()
+            let (project, _) = load_file(&file).map_err(|e| e.to_string())?;
+            let machine = &project.machine;
+            let mut config = project.simulation.clone();
+            if allow_transitions_from_final_state {
+                config.allow_transitions_from_final_state = true;
+            }
+            if disallow_stay {
+                config.allow_stay = false;
+            }
+            let validation = validate_machine(machine, &config, None);
+            let negation_priority = if strict_nondeterminism {
+                false
+            } else {
+                config.negation_else_priority
             };
-            let validation = validate_machine(&machine, &config, None);
-            let report = analyze_machine(&machine, !strict_nondeterminism);
+            let report = analyze_machine(machine, negation_priority);
 
             println!("Machine: {}", file.display());
             println!(
@@ -316,7 +471,7 @@ fn execute(cli: Cli) -> Result<(), String> {
             } else {
                 println!(
                     "Determinism: Non-deterministic (states: [{}])",
-                    format_state_list(&machine, &report.nondeterministic_states)
+                    format_state_list(machine, &report.nondeterministic_states)
                 );
             }
             println!(
@@ -326,7 +481,7 @@ fn execute(cli: Cli) -> Result<(), String> {
                 } else {
                     format!(
                         "[{}]",
-                        format_state_list(&machine, &report.unreachable_states)
+                        format_state_list(machine, &report.unreachable_states)
                     )
                 }
             );
@@ -335,10 +490,39 @@ fn execute(cli: Cli) -> Result<(), String> {
                 if report.useless_states.is_empty() {
                     "None".to_string()
                 } else {
-                    format!("[{}]", format_state_list(&machine, &report.useless_states))
+                    format!("[{}]", format_state_list(machine, &report.useless_states))
                 }
             );
 
+            Ok(())
+        }
+
+        Command::Convert { input, output, to } => {
+            let (project, src_format) = load_file(&input).map_err(|e| e.to_string())?;
+            let dst_format = match to {
+                Some(fmt) => ProjectFormat::from(fmt),
+                None => ProjectFormat::from_path(&output).ok_or_else(|| {
+                    format!(
+                        "could not infer target format from '{}' (use --to halta or --to jff)",
+                        output.display()
+                    )
+                })?,
+            };
+
+            if dst_format == ProjectFormat::Jff {
+                for warning in project.jff_export_warnings() {
+                    eprintln!("warning: {warning}");
+                }
+            }
+
+            save_file(&project, &output, dst_format).map_err(|e| e.to_string())?;
+            println!(
+                "Converted {} (.{}) -> {} (.{})",
+                input.display(),
+                src_format.extension(),
+                output.display(),
+                dst_format.extension()
+            );
             Ok(())
         }
     }

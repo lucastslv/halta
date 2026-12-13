@@ -1166,6 +1166,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "quick-xml 0.37.5",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

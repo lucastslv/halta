@@ -213,6 +213,26 @@ impl CanvasState {
         }
     }
 
+    /// Captures the current pan/zoom viewport for `.halta` project persistence.
+    pub fn current_view(&self) -> halta::project::CanvasView {
+        halta::project::CanvasView {
+            pan: (self.viewport.offset.x as f64, self.viewport.offset.y as f64),
+            zoom: self.viewport.zoom as f64,
+        }
+    }
+
+    /// Restores a saved pan/zoom camera state loaded from a `.halta` file.
+    pub fn apply_saved_view(&mut self, view: halta::project::CanvasView) {
+        self.viewport.offset = Vec2::new(view.pan.0 as f32, view.pan.1 as f32);
+        self.viewport.zoom = (view.zoom as f32).clamp(
+            crate::canvas::geometry::MIN_ZOOM,
+            crate::canvas::geometry::MAX_ZOOM,
+        );
+        self.needs_initial_fit = false;
+        self.last_detail_labels = self.show_detail_labels();
+        self.sync_live_camera();
+    }
+
     pub fn cursor(&self) -> Cursor {
         match self.tool {
             EditorTool::AddState | EditorTool::AddTransition | EditorTool::AddNote => {

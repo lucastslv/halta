@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://halta.dev/schemas/halta-v1.schema.json",
+  "title": "Halta Turing Machine Project (v1)",
+  "description": "Schema for native .halta Turing Machine project files.",
+  "type": "object",
+  "required": ["format", "version", "machine"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "halta" },
+    "version": { "const": 1 },
+    "meta": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "author": { "type": "string" }
+      }
+    },
+    "machine": { "$ref": "#/$defs/machine" },
+    "simulation": {
+      "type": "object",
+      "properties": {
+        "accept_by_final_state": { "type": "boolean", "default": true },
+        "accept_by_halting": { "type": "boolean", "default": false },
+        "allow_transitions_from_final_state": { "type": "boolean", "default": false },
+        "allow_stay": { "type": "boolean", "default": true },
+        "max_steps": { "type": "integer", "minimum": 0, "default": 10000 },
+        "max_configurations": { "type": "integer", "minimum": 0, "default": 100000 },
+        "deduplicate_visited": { "type": "boolean", "default": false },
+        "negation_else_priority": { "type": "boolean", "default": true }
+      }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["inputs"],
+        "properties": {
+          "name": { "type": "string" },
+          "comment": { "type": "string" },
+          "inputs": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          },
+          "expected": {
+            "type": "string",
+            "enum": ["accepted", "rejected", "limit_exceeded"]
+          },
+          "expected_outputs": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "view": {
+      "type": "object",
+      "required": ["pan", "zoom"],
+      "properties": {
+        "pan": {
+          "type": "array",
+          "prefixItems": [{ "type": "number" }, { "type": "number" }],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "zoom": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "machine": {
+      "type": "object",
+      "required": ["tapes"],
+      "properties": {
+        "tapes": { "type": "integer", "minimum": 1 },
+        "initial": { "type": ["integer", "null"], "minimum": 0 },
+        "finals": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 },
+          "uniqueItems": true
+        },
+        "states": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/state" }
+        },
+        "transitions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/transition" }
+        },
+        "notes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/note" }
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "label": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "tag": { "type": "string" },
+        "inner": { "$ref": "#/$defs/machine" }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "required": ["from", "to", "ops"],
+      "properties": {
+        "from": { "type": "integer", "minimum": 0 },
+        "to": { "type": "integer", "minimum": 0 },
+        "block": { "type": "boolean", "default": false },
+        "control": {
+          "type": "array",
+          "prefixItems": [{ "type": "number" }, { "type": "number" }],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "ops": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/tapeOp" }
+        }
+      }
+    },
+    "tapeOp": {
+      "type": "object",
+      "properties": {
+        "read": { "type": "string", "default": "" },
+        "write": { "type": "string", "default": "" },
+        "move": { "type": "string", "enum": ["L", "R", "S"], "default": "R" }
+      }
+    },
+    "note": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    }
+  }
+}

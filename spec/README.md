@@ -10,7 +10,8 @@ Este diretório contém a **especificação comportamental completa** do `halta`
 
 1. **[turing-machine.md](turing-machine.md)** — Semântica formal e comportamental de Máquinas de Turing (1 fita e multi-fita), fitas bidirecionais infinitas, linguagem de padrões de transição, execução determinística e não-determinística, critérios de aceitação, modo transdutor, building blocks e análise estática.
 2. **[jff-format.md](jff-format.md)** — Especificação completa de leitura e escrita do formato XML `.jff` (1 fita, multi-fita, building blocks, metadados de layout e compatibilidade com formato plano legado).
-3. **[test-suite.md](test-suite.md)** — Matriz de testes *black-box*, invariantes obrigatórios e referência às fixtures em [tests/fixtures/](../tests/fixtures/).
+3. **[halta-format.md](halta-format.md)** e **[halta.schema.json](halta.schema.json)** — Especificação e JSON Schema do formato nativo `.halta` (JSON v1), incluindo configurações de simulação, suíte de testes embutidos, metadados do projeto e enquadramento do canvas.
+4. **[test-suite.md](test-suite.md)** — Matriz de testes *black-box*, invariantes obrigatórios e referência às fixtures em [tests/fixtures/](../tests/fixtures/).
 
 ---
 
@@ -35,5 +36,5 @@ Este diretório contém a **especificação comportamental completa** do `halta`
 A implementação pode começar como um único crate (`src/`) ou Cargo workspace com separação limpa entre domínio, persistência e interface:
 
 - **Domínio (`core` / `turing`)**: zero dependências de UI ou I/O. Tipos puros, simulador determinístico/não-determinístico, analisadores estáticos e `SimulationConfig` explícito (sem estado global).
-- **Persistência (`jff`)**: leitura/escrita XML `.jff` com preservação opcional de metadados visuais (`x`, `y`, `controlx`, `controly`, `label`, `note`).
+- **Persistência (`jff` e `project`)**: leitura/escrita XML `.jff` (compatível com JFLAP) e formato nativo JSON `.halta` com preservação de metadados visuais, configuração de simulação, testes embutidos e câmera do canvas.
 - **CLI (`bin`)**: interface de linha de comando para validar, rodar entradas únicas ou em lote e inspecionar traces.

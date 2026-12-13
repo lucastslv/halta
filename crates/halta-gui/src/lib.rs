@@ -39,8 +39,10 @@ fn load_initial_state_from_args() -> HaltaState {
         }
         let path = PathBuf::from(arg);
         if path.exists() {
-            match DocumentModel::load_file(&path) {
-                Ok(doc) => return HaltaState::from_disk_document(doc),
+            match DocumentModel::load_file_project(&path) {
+                Ok((doc, tests, view)) => {
+                    return HaltaState::from_loaded_project(doc, tests, view);
+                }
                 Err(err) => {
                     eprintln!("warning: failed to load '{}': {err}", path.display());
                 }
@@ -814,5 +816,82 @@ mod tests {
         assert!(crate::icons::halta_logo_large().is_some());
         assert!(crate::icons::halta_wordmark().is_some());
         assert!(rune::set_app_icon(crate::icons::LOGO_256_PNG).is_ok());
+    }
+
+    #[test]
+    fn halta_project_restores_config_meta_tests_view_and_exports_jff_non_destructively() {
+        use crate::state::document::DocumentModel;
+        use halta::project::{ExpectedOutcome, ProjectFormat};
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/tm_2tape_copy.halta");
+        let (doc, tests, saved_view) = DocumentModel::load_file_project(&fixture).unwrap();
+        assert_eq!(doc.format, ProjectFormat::Halta);
+        assert_eq!(doc.meta.title.as_deref(), Some("Cópia em 2 fitas"));
+        assert_eq!(doc.sim_config.max_steps, 5000);
+        assert_eq!(tests.len(), 3);
+        assert!(saved_view.is_some());
+
+        let tmp_halta = std::env::temp_dir().join("halta_gui_roundtrip.halta");
+        let tmp_jff = std::env::temp_dir().join("halta_gui_export.jff");
+
+        let mut state = HaltaState::from_loaded_project(doc, tests, saved_view);
+        state.saved_disk_path = Some(tmp_halta.clone());
+        state.doc.file_path = Some(tmp_halta.clone());
+
+        // Camera and embedded batch tests were restored.
+        assert!((state.canvas.viewport.zoom - 1.15).abs() < 1e-3);
+        assert_eq!(state.batch.rows.len(), 3);
+        assert_eq!(state.batch.rows[0].expected, Some(ExpectedOutcome::Accepted));
+
+        // Running embedded tests evaluates assertions cleanly.
+        state
+            .batch
+            .run_all_sync(&state.doc.machine, &state.doc.sim_config);
+        assert_eq!(state.batch.assertion_counts(), (3, 0));
+
+        // Export to JFLAP (.jff) writes valid XML with warnings and does NOT mutate open `.halta`.
+        let warnings = state.export_jff_to_path(&tmp_jff).unwrap();
+        assert!(!warnings.is_empty());
+        assert_eq!(state.doc.format, ProjectFormat::Halta);
+        assert_eq!(state.saved_disk_path.as_deref(), Some(tmp_halta.as_path()));
+        let exported_xml = std::fs::read_to_string(&tmp_jff).unwrap();
+        assert!(exported_xml.contains("<controlx>191</controlx>"));
+        assert!(exported_xml.contains("<controly>92</controly>"));
+
+        // Direct save via Arquivo -> Salvar preserves `.halta` JSON format, tests, config, meta, and camera.
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+        rt.state
+            .doc
+            .update_meta(|m| m.author = Some("GuiTest".to_string()));
+        assert!(rt.state.doc.dirty);
+
+        let (fx, fy) = rt.find("menu-file").unwrap();
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("mi-export-jff").is_some());
+
+        let (sx, sy) = rt.find("mi-save").unwrap();
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(2.0 / 60.0);
+        assert!(!rt.state.doc.dirty);
+
+        let saved_json = std::fs::read_to_string(&tmp_halta).unwrap();
+        let (reloaded, reloaded_fmt) = halta::project::load_str(&saved_json, None).unwrap();
+        assert_eq!(reloaded_fmt, ProjectFormat::Halta);
+        assert_eq!(reloaded.meta.author.as_deref(), Some("GuiTest"));
+        assert_eq!(reloaded.tests.len(), 3);
+        assert_eq!(reloaded.simulation.max_steps, 5000);
+        assert!(reloaded.view.is_some());
+
+        let _ = std::fs::remove_file(&tmp_halta);
+        let _ = std::fs::remove_file(&tmp_jff);
     }
 }

@@ -3,9 +3,10 @@
 //! vector graph canvas inside a sunken frame, collapsible simulator & batch docks,
 //! cross-platform Open/Save/Drop `.jff`, classic desktop modals, and recessed status bar.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use halta::project::{CanvasView, JffExportWarning, ProjectFormat, TestCase};
 use halta::turing::{BatchEntry, run_batch};
 use rune::{
     Anim, ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Icon, Key, KeyEvent,
@@ -89,6 +90,12 @@ pub enum IoEvent {
     Saved {
         name: String,
         disk_path: Option<PathBuf>,
+        format: ProjectFormat,
+        result: Result<(), String>,
+    },
+    Exported {
+        name: String,
+        warnings: Vec<JffExportWarning>,
         result: Result<(), String>,
     },
     BatchDone {
@@ -178,6 +185,24 @@ impl HaltaState {
         state
     }
 
+    /// Creates state from a full project loaded from disk (`.halta` or `.jff`),
+    /// restoring embedded test cases and saved canvas camera when present.
+    pub fn from_loaded_project(
+        doc: DocumentModel,
+        tests: Vec<TestCase>,
+        view: Option<CanvasView>,
+    ) -> Self {
+        let tape_count = doc.machine.tape_count();
+        let mut state = Self::from_disk_document(doc);
+        if !tests.is_empty() {
+            state.batch.load_test_cases(tape_count, &tests);
+        }
+        if let Some(saved_view) = view {
+            state.canvas.apply_saved_view(saved_view);
+        }
+        state
+    }
+
     /// Default startup state: loads the classic `a^n b^n` fixture so the user
     /// immediately sees an editable, runnable Turing Machine.
     pub fn default_demo() -> Self {
@@ -215,7 +240,7 @@ impl HaltaState {
     }
 
     pub fn replace_document(&mut self, next: DocumentModel) {
-        self.replace_document_with_disk_path(next, None);
+        self.replace_project_with_disk_path(next, Vec::new(), None, None);
     }
 
     pub fn replace_document_with_disk_path(
@@ -223,13 +248,25 @@ impl HaltaState {
         next: DocumentModel,
         disk_path: Option<PathBuf>,
     ) {
+        self.replace_project_with_disk_path(next, Vec::new(), None, disk_path);
+    }
+
+    pub fn replace_project_with_disk_path(
+        &mut self,
+        next: DocumentModel,
+        tests: Vec<TestCase>,
+        view: Option<CanvasView>,
+        disk_path: Option<PathBuf>,
+    ) {
         let tapes = next.machine.tape_count();
         self.doc = next;
         self.saved_disk_path = disk_path;
         self.sim.on_document_replaced(tapes);
-        self.batch.on_document_replaced(tapes);
+        self.batch.load_test_cases(tapes, &tests);
         self.canvas.on_document_replaced();
-        if self.prefs.auto_fit_on_open {
+        if let Some(saved_view) = view {
+            self.canvas.apply_saved_view(saved_view);
+        } else if self.prefs.auto_fit_on_open {
             self.canvas.fit_to_machine(&self.doc.machine);
         } else {
             self.canvas.needs_initial_fit = false;
@@ -319,39 +356,55 @@ impl HaltaState {
     pub fn open_file_dialog(&mut self, tx: &mut Tx) {
         self.open_menu = None;
         let opts = FileDialogOptions {
-            title: "Abrir Máquina de Turing (.jff)".to_string(),
-            filters: vec![("JFLAP (.jff)".to_string(), vec!["jff".to_string(), "xml".to_string()])],
+            title: "Abrir Máquina de Turing (.halta, .jff)".to_string(),
+            filters: vec![
+                (
+                    "Halta / JFLAP (.halta, .jff)".to_string(),
+                    vec!["halta".to_string(), "jff".to_string(), "xml".to_string()],
+                ),
+                ("Projeto Halta (.halta)".to_string(), vec!["halta".to_string()]),
+                (
+                    "JFLAP (.jff)".to_string(),
+                    vec!["jff".to_string(), "xml".to_string()],
+                ),
+            ],
             ..FileDialogOptions::default()
         };
         tx.pick_file(opts, |s: &mut HaltaState, res, _| match res {
-            Ok(Some(handle)) => s.spawn_read_jff(handle),
+            Ok(Some(handle)) => s.spawn_read_document(handle),
             Ok(None) => {}
             Err(err) => s.set_notice(format!("Erro ao abrir diálogo: {err}"), true),
         });
     }
 
-    /// Saves directly to the current on-disk path on desktop when known;
-    /// otherwise (new document, built-in example, or web) opens Save As.
+    /// Saves directly to the current on-disk path on desktop when known, preserving
+    /// its format (`.halta` stays `.halta`; `.jff` stays `.jff`); otherwise opens Save As.
     pub fn save_document(&mut self, tx: &mut Tx) {
         self.open_menu = None;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.saved_disk_path.clone() {
-            let xml = match self.doc.to_xml_string() {
-                Ok(xml) => xml,
+            let format = self.doc.format;
+            let tests = self.batch.to_test_cases();
+            let view = Some(self.canvas.current_view());
+            let content = match self.doc.to_serialized_string(format, tests.clone(), view) {
+                Ok(content) => content,
                 Err(err) => {
-                    self.set_notice(format!("Erro ao serializar .jff: {err}"), true);
+                    self.set_notice(
+                        format!("Erro ao serializar .{}: {err}", format.extension()),
+                        true,
+                    );
                     return;
                 }
             };
             if self.waker.is_some() {
-                self.spawn_write_jff(FileHandle::from_path(path), xml);
+                self.spawn_write_document(FileHandle::from_path(path), content, format);
             } else {
-                match self.doc.save_to_file(&path) {
+                match self.doc.save_project_to_file(&path, format, tests, view) {
                     Ok(()) => {
                         let name = path
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .unwrap_or("maquina.jff");
+                            .unwrap_or("maquina.halta");
                         self.set_notice(format!("Salvo: {name}"), false);
                     }
                     Err(err) => {
@@ -366,41 +419,112 @@ impl HaltaState {
 
     pub fn save_as_file_dialog(&mut self, tx: &mut Tx) {
         self.open_menu = None;
+        let current_fmt = self.doc.format;
+        let default_name = match current_fmt {
+            ProjectFormat::Halta => "maquina.halta",
+            ProjectFormat::Jff => "maquina.jff",
+        };
         let suggested = self
             .doc
             .file_path
             .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            .unwrap_or("maquina.jff")
+            .unwrap_or(default_name)
             .to_string();
         let directory = self
             .saved_disk_path
             .as_ref()
             .and_then(|p| p.parent())
             .map(|p| p.to_path_buf());
-        let xml = match self.doc.to_xml_string() {
-            Ok(xml) => xml,
-            Err(err) => {
-                self.set_notice(format!("Erro ao serializar .jff: {err}"), true);
-                return;
-            }
+        let filters = match current_fmt {
+            ProjectFormat::Halta => vec![
+                ("Projeto Halta (.halta)".to_string(), vec!["halta".to_string()]),
+                ("JFLAP (.jff)".to_string(), vec!["jff".to_string()]),
+            ],
+            ProjectFormat::Jff => vec![
+                ("JFLAP (.jff)".to_string(), vec!["jff".to_string()]),
+                ("Projeto Halta (.halta)".to_string(), vec!["halta".to_string()]),
+            ],
         };
         let opts = FileDialogOptions {
-            title: "Salvar Como (.jff)".to_string(),
+            title: "Salvar Como...".to_string(),
+            directory,
+            file_name: Some(suggested),
+            filters,
+            ..FileDialogOptions::default()
+        };
+        tx.pick_save_file(opts, move |s: &mut HaltaState, res, _| match res {
+            Ok(Some(handle)) => {
+                let target_fmt =
+                    ProjectFormat::from_path(Path::new(handle.name())).unwrap_or(s.doc.format);
+                let tests = s.batch.to_test_cases();
+                let view = Some(s.canvas.current_view());
+                match s.doc.to_serialized_string(target_fmt, tests, view) {
+                    Ok(content) => s.spawn_write_document(handle, content, target_fmt),
+                    Err(err) => s.set_notice(
+                        format!("Erro ao serializar .{}: {err}", target_fmt.extension()),
+                        true,
+                    ),
+                }
+            }
+            Ok(None) => {}
+            Err(err) => s.set_notice(format!("Erro ao abrir diálogo de salvamento: {err}"), true),
+        });
+    }
+
+    /// Exports the active machine to a `.jff` file without altering the open document's
+    /// format, path, or dirty state, reporting any compatibility warnings.
+    pub fn export_jff_file_dialog(&mut self, tx: &mut Tx) {
+        self.open_menu = None;
+        let suggested = self
+            .doc
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|n| n.to_str())
+            .map(|stem| format!("{stem}.jff"))
+            .unwrap_or_else(|| "maquina.jff".to_string());
+        let directory = self
+            .saved_disk_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
+        let opts = FileDialogOptions {
+            title: "Exportar como JFLAP (.jff)".to_string(),
             directory,
             file_name: Some(suggested),
             filters: vec![("JFLAP (.jff)".to_string(), vec!["jff".to_string()])],
             ..FileDialogOptions::default()
         };
         tx.pick_save_file(opts, move |s: &mut HaltaState, res, _| match res {
-            Ok(Some(handle)) => s.spawn_write_jff(handle, xml),
+            Ok(Some(handle)) => {
+                let project = s
+                    .doc
+                    .to_project(s.batch.to_test_cases(), Some(s.canvas.current_view()));
+                let warnings = project.jff_export_warnings();
+                match s.doc.to_xml_string() {
+                    Ok(xml) => s.spawn_export_jff(handle, xml, warnings),
+                    Err(err) => s.set_notice(format!("Erro ao exportar .jff: {err}"), true),
+                }
+            }
             Ok(None) => {}
-            Err(err) => s.set_notice(format!("Erro ao abrir diálogo de salvamento: {err}"), true),
+            Err(err) => s.set_notice(format!("Erro ao abrir diálogo de exportação: {err}"), true),
         });
     }
 
-    pub fn spawn_read_jff(&self, handle: FileHandle) {
+    /// Exports the active machine directly to a `.jff` path on disk without mutating
+    /// document path/format/dirty state, returning any compatibility warnings.
+    pub fn export_jff_to_path(&self, path: impl AsRef<Path>) -> Result<Vec<JffExportWarning>, String> {
+        let project = self
+            .doc
+            .to_project(self.batch.to_test_cases(), Some(self.canvas.current_view()));
+        let warnings = project.jff_export_warnings();
+        halta::project::save_file(&project, path, ProjectFormat::Jff).map_err(|e| e.to_string())?;
+        Ok(warnings)
+    }
+
+    pub fn spawn_read_document(&self, handle: FileHandle) {
         let name = handle.name().to_string();
         let disk_path = handle.path().map(|p| p.to_path_buf());
         let tx = self.io_tx.clone();
@@ -408,7 +532,7 @@ impl HaltaState {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = rune::task::spawn("halta-read-jff", move || {
+            let _ = rune::task::spawn("halta-read-doc", move || {
                 let result = handle
                     .read_bytes()
                     .map_err(|e| e.to_string())
@@ -444,7 +568,12 @@ impl HaltaState {
         }
     }
 
-    pub fn spawn_write_jff(&self, handle: FileHandle, xml: String) {
+    pub fn spawn_write_document(
+        &self,
+        handle: FileHandle,
+        content: String,
+        format: ProjectFormat,
+    ) {
         let name = handle.name().to_string();
         let disk_path = handle.path().map(|p| p.to_path_buf());
         let tx = self.io_tx.clone();
@@ -452,11 +581,59 @@ impl HaltaState {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = rune::task::spawn("halta-write-jff", move || {
-                let result = handle.write_bytes(xml.as_bytes()).map_err(|e| e.to_string());
+            let _ = rune::task::spawn("halta-write-doc", move || {
+                let result = handle
+                    .write_bytes(content.as_bytes())
+                    .map_err(|e| e.to_string());
                 let _ = tx.send(IoEvent::Saved {
                     name,
                     disk_path,
+                    format,
+                    result,
+                });
+                if let Some(w) = waker {
+                    w();
+                }
+            });
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = handle
+                    .write(content.as_bytes())
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(IoEvent::Saved {
+                    name,
+                    disk_path,
+                    format,
+                    result,
+                });
+                if let Some(w) = waker {
+                    w();
+                }
+            });
+        }
+    }
+
+    pub fn spawn_export_jff(
+        &self,
+        handle: FileHandle,
+        xml: String,
+        warnings: Vec<JffExportWarning>,
+    ) {
+        let name = handle.name().to_string();
+        let tx = self.io_tx.clone();
+        let waker = self.waker.clone();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = rune::task::spawn("halta-export-jff", move || {
+                let result = handle.write_bytes(xml.as_bytes()).map_err(|e| e.to_string());
+                let _ = tx.send(IoEvent::Exported {
+                    name,
+                    warnings,
                     result,
                 });
                 if let Some(w) = waker {
@@ -469,9 +646,9 @@ impl HaltaState {
         {
             wasm_bindgen_futures::spawn_local(async move {
                 let result = handle.write(xml.as_bytes()).await.map_err(|e| e.to_string());
-                let _ = tx.send(IoEvent::Saved {
+                let _ = tx.send(IoEvent::Exported {
                     name,
-                    disk_path,
+                    warnings,
                     result,
                 });
                 if let Some(w) = waker {
@@ -641,15 +818,15 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
                 disk_path,
                 result,
             } => match result {
-                Ok(xml) => {
+                Ok(content) => {
                     let display_path = disk_path.clone().or_else(|| Some(PathBuf::from(&name)));
-                    match DocumentModel::from_xml_str(&xml, display_path) {
-                        Ok(model) => {
-                            s.replace_document_with_disk_path(model, disk_path);
+                    match DocumentModel::from_content_str(&content, display_path) {
+                        Ok((model, tests, view)) => {
+                            s.replace_project_with_disk_path(model, tests, view, disk_path);
                             s.set_notice(format!("Aberto: {name}"), false);
                         }
                         Err(err) => {
-                            s.set_notice(format!("Erro ao abrir .jff: {err}"), true);
+                            s.set_notice(format!("Erro ao abrir arquivo: {err}"), true);
                         }
                     }
                 }
@@ -660,6 +837,7 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
             IoEvent::Saved {
                 name,
                 disk_path,
+                format,
                 result,
             } => match result {
                 Ok(()) => {
@@ -667,11 +845,31 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
                     if disk_path.is_some() {
                         s.saved_disk_path = disk_path;
                     }
-                    s.doc.mark_saved(saved_path);
+                    s.doc.mark_saved_as(saved_path, format);
                     s.set_notice(format!("Salvo: {name}"), false);
                 }
                 Err(err) => {
                     s.set_notice(format!("Erro ao salvar '{name}': {err}"), true);
+                }
+            },
+            IoEvent::Exported {
+                name,
+                warnings,
+                result,
+            } => match result {
+                Ok(()) => {
+                    if warnings.is_empty() {
+                        s.set_notice(format!("Exportado para JFLAP: {name}"), false);
+                    } else {
+                        let summary = format_jff_export_warnings_pt_br(&warnings);
+                        s.set_notice(
+                            format!("Exportado {name} (omitido no .jff: {summary})"),
+                            false,
+                        );
+                    }
+                }
+                Err(err) => {
+                    s.set_notice(format!("Erro ao exportar '{name}': {err}"), true);
                 }
             },
             IoEvent::BatchDone {
@@ -785,6 +983,10 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('s') if ev.mods.shift => {
             s.save_as_file_dialog(tx);
+            return true;
+        }
+        Key::Command('e') if ev.mods.shift => {
+            s.export_jff_file_dialog(tx);
             return true;
         }
         Key::Command('s') => {
@@ -930,10 +1132,10 @@ pub fn view(state: &HaltaState, cx: &mut rune::Cx<HaltaState>) -> El {
         .w_full()
         .h_full()
         .fill(theme::chrome_bg())
-        .accepts_extensions(&["jff", "xml"])
+        .accepts_extensions(&["halta", "jff", "xml"])
         .on_drop_file_handles(|s: &mut HaltaState, handles, _| {
             if let Some(first) = handles.first() {
-                s.spawn_read_jff(first.clone());
+                s.spawn_read_document(first.clone());
             }
         })
         .child(render_title_menu_bar(state, insets))
@@ -1139,7 +1341,7 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
     };
 
     let width = match menu {
-        MenuId::File => 256.0,
+        MenuId::File => 296.0,
         MenuId::Edit => 244.0,
         MenuId::Simulate => 248.0,
         MenuId::View => 238.0,
@@ -1168,7 +1370,7 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
                     s.open_menu = None;
                     s.show_new_modal = true;
                 }))
-                .child(menu_action("mi-open", None, "Abrir (.jff)...", "Ctrl+O", true, |s, tx| {
+                .child(menu_action("mi-open", None, "Abrir...", "Ctrl+O", true, |s, tx| {
                     s.open_file_dialog(tx);
                 }))
                 .child(menu_sep())
@@ -1178,6 +1380,16 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
                 .child(menu_action("mi-save-as", None, "Salvar Como...", "Ctrl+Shift+S", true, |s, tx| {
                     s.save_as_file_dialog(tx);
                 }))
+                .child(menu_action(
+                    "mi-export-jff",
+                    None,
+                    "Exportar como JFLAP (.jff)...",
+                    "Ctrl+Shift+E",
+                    true,
+                    |s, tx| {
+                        s.export_jff_file_dialog(tx);
+                    },
+                ))
                 .child(menu_sep())
                 .child(menu_header("EXEMPLOS INTEGRADOS"))
                 .child(menu_action("ex-anbn", None, "aⁿbⁿ (1 fita)", "", true, |s, _| {
@@ -2212,8 +2424,9 @@ fn prefs_toggle_row(
 fn render_shortcuts_modal() -> El {
     let rows_data = [
         ("Ctrl+N", "Nova Máquina de Turing"),
-        ("Ctrl+O", "Abrir arquivo .jff"),
+        ("Ctrl+O", "Abrir arquivo (.halta ou .jff)"),
         ("Ctrl+S / Ctrl+Shift+S", "Salvar / Salvar Como"),
+        ("Ctrl+Shift+E", "Exportar como JFLAP (.jff)"),
         ("Ctrl+,", "Abrir Preferências"),
         ("Ctrl+Z / Ctrl+Y", "Desfazer / Refazer"),
         ("V / S / T / N / D", "Selecionar / Estado / Transição / Nota / Apagar"),
@@ -2302,7 +2515,7 @@ fn render_about_modal() -> El {
             theme::sunken_input(
                 col().w_full().padding(10.0).gap(4.0)
                     .child(
-                        text("Editor e simulador compatível com o formato JFLAP (.jff), com análise estática, execução em lote (Multiple Run) e renderização vetorial acelerada por GPU.")
+                        text("Editor e simulador com formato nativo .halta e compatibilidade com JFLAP (.jff), análise estática, execução em lote (Multiple Run) e renderização vetorial acelerada por GPU.")
                             .font(theme::FONT_BODY)
                             .color(theme::text_primary())
                             .wrap(),
@@ -2536,4 +2749,23 @@ fn render_dock_resizer() -> El {
             Phase::Up => {}
         })
         .child(grip)
+}
+
+fn format_jff_export_warnings_pt_br(warnings: &[JffExportWarning]) -> String {
+    warnings
+        .iter()
+        .map(|w| match w {
+            JffExportWarning::TooManyTapesForJflap { tape_count } => {
+                format!("{tape_count} fitas (JFLAP aceita até 5)")
+            }
+            JffExportWarning::MultiTapeBuildingBlocks { .. } => {
+                "building blocks multi-fita".to_string()
+            }
+            JffExportWarning::CustomSimulationConfigOmitted => "config. de simulação".to_string(),
+            JffExportWarning::TestsOmitted { count } => format!("{count} teste(s)"),
+            JffExportWarning::MetadataOmitted => "metadados".to_string(),
+            JffExportWarning::ViewOmitted => "câmera".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
