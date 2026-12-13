@@ -1798,17 +1798,9 @@ fn render_status_bar(state: &HaltaState) -> El {
         .px(6.0)
         .py(3.0)
         .gap(6.0)
-        .justify_between()
         .center_y()
         .fill(theme::chrome_bg())
         .child(left)
-        .child(
-            status_pane("status-hint-pane").child(
-                text("Arraste .jff · Scroll = zoom · Botão direito = menu")
-                    .font(theme::FONT_BADGE)
-                    .color(theme::text_muted()),
-            ),
-        )
 }
 
 fn status_pane(key: &'static str) -> El {
