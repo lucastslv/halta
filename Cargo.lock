@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "halta"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "quick-xml 0.37.5",
@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "halta-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "halta",
  "rune",
