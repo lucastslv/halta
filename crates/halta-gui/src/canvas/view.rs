@@ -587,10 +587,11 @@ pub fn graph_canvas_view(state: &HaltaState) -> El {
                 s.canvas.fit_to_machine(&s.doc.machine);
             }
         })
-        .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
+        .pointer_buttons([PointerButton::Middle])
         .on_drag(handle_canvas_drag)
-        .on_secondary_press_local(|s: &mut HaltaState, ev, _| {
+        .on_secondary_press_local(|s: &mut HaltaState, ev, tx| {
             open_context_menu(s, Vec2::new(ev.x, ev.y));
+            tx.instant();
         })
         .on_wheel(handle_canvas_wheel)
         .child(world_layer);
@@ -731,8 +732,8 @@ fn handle_canvas_drag(s: &mut HaltaState, d: &mut Drag, tx: &mut Tx) {
     let world = s.canvas.viewport.screen_to_world(local);
     let btn = tx.button();
 
-    // Middle or Secondary button drag always pans the canvas with zero view rebuilds.
-    if matches!(btn, PointerButton::Middle | PointerButton::Secondary) {
+    // Middle button drag always pans the canvas with zero view rebuilds.
+    if btn == PointerButton::Middle {
         match d.phase {
             Phase::Down => {
                 let had_menu = s.canvas.context_menu.take().is_some();

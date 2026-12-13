@@ -662,6 +662,51 @@ mod tests {
     }
 
     #[test]
+    fn right_click_opens_context_menu_without_panning() {
+        use rune::{Cursor, PointerButton};
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(HaltaState::default_demo(), view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+
+        let before = rt.state.canvas.viewport.offset;
+        let (x, y) = (180.0, 200.0);
+        rt.button_down(x, y, PointerButton::Secondary);
+        rt.pointer_move(x + 25.0, y + 18.0);
+        rt.frame(2.0 / 60.0);
+
+        assert_eq!(rt.state.canvas.viewport.offset, before);
+        assert_eq!(rt.cursor(), Cursor::Default);
+
+        rt.button_up(x + 25.0, y + 18.0, PointerButton::Secondary);
+        rt.frame(3.0 / 60.0);
+
+        assert_eq!(rt.state.canvas.viewport.offset, before);
+        assert!(rt.state.canvas.context_menu.is_some());
+        assert!(rt.find("canvas-context-menu").is_some());
+
+        // Dismiss context menu by clicking outside, then verify middle-button drag still pans.
+        rt.pointer_down(120.0, 120.0);
+        rt.pointer_up(120.0, 120.0);
+        rt.frame(4.0 / 60.0);
+        assert!(rt.state.canvas.context_menu.is_none());
+
+        rt.button_down(x, y, PointerButton::Middle);
+        rt.pointer_move(x + 30.0, y + 20.0);
+        rt.frame(5.0 / 60.0);
+        assert_eq!(rt.cursor(), Cursor::Grabbing);
+        rt.button_up(x + 30.0, y + 20.0, PointerButton::Middle);
+        rt.frame(6.0 / 60.0);
+        assert_eq!(rt.cursor(), Cursor::Default);
+        assert!((rt.state.canvas.viewport.offset.x - (before.x + 30.0)).abs() < 1e-3);
+        assert!((rt.state.canvas.viewport.offset.y - (before.y + 20.0)).abs() < 1e-3);
+    }
+
+    #[test]
     fn embedded_halta_logo_decodes_and_sets_app_icon() {
         assert!(crate::icons::halta_logo_small().is_some());
         assert!(crate::icons::halta_logo_large().is_some());
