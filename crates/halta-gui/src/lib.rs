@@ -459,11 +459,16 @@ mod tests {
         rt.frame(2.0 / 60.0);
         assert!((rt.state.dock_height - 300.0).abs() < 1.5);
 
-        // Click "Salvar" -> writes directly to tmp_path without opening Save As dialog.
-        let (sx, sy) = rt.find("tb-save").unwrap();
+        // Open "Arquivo" -> "Salvar" -> writes directly to tmp_path without opening Save As dialog.
+        let (fx, fy) = rt.find("menu-file").unwrap();
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(3.0 / 60.0);
+
+        let (sx, sy) = rt.find("mi-save").unwrap();
         rt.pointer_down(sx, sy);
         rt.pointer_up(sx, sy);
-        rt.frame(3.0 / 60.0);
+        rt.frame(4.0 / 60.0);
 
         assert!(!rt.state.doc.dirty);
         assert!(tmp_path.exists());

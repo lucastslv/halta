@@ -1548,20 +1548,6 @@ fn menu_action(
 fn render_toolbar(state: &HaltaState) -> El {
     let active_tool = state.canvas.tool;
 
-    let file_group = row()
-        .gap(3.0)
-        .center_y()
-        .child(tb_icon_btn("tb-new", &icons::FILE_NEW, Some("Novo"), false, |s, _| {
-            s.close_overlays();
-            s.show_new_modal = true;
-        }))
-        .child(tb_icon_btn("tb-open", &icons::FILE_OPEN, Some("Abrir"), false, |s, tx| {
-            s.open_file_dialog(tx);
-        }))
-        .child(tb_icon_btn("tb-save", &icons::FILE_SAVE, Some("Salvar"), false, |s, tx| {
-            s.save_document(tx);
-        }));
-
     let history_group = row()
         .gap(3.0)
         .center_y()
@@ -1699,11 +1685,9 @@ fn render_toolbar(state: &HaltaState) -> El {
                 .gap(6.0)
                 .center_y()
                 .flex_wrap()
-                .child(file_group)
+                .child(tools_group)
                 .child(theme::v_groove(20.0))
                 .child(history_group)
-                .child(theme::v_groove(20.0))
-                .child(tools_group)
                 .child(theme::v_groove(20.0))
                 .child(view_group),
         )
