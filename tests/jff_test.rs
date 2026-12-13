@@ -258,3 +258,28 @@ fn turingbb_rejects_cyclic_block_reference_and_infers_type_from_block() {
     let inferred = parse_str(inferred_xml).unwrap();
     assert_eq!(inferred.state_count(), 1);
 }
+
+#[test]
+fn transition_control_points_serialize_as_integers_for_jflap_compatibility() {
+    let mut tm = parse_file("tests/fixtures/tm_legacy_flat.jff").unwrap();
+    assert_eq!(tm.transitions()[0].control_point, Some((180.0, 80.0)));
+
+    let xml = to_xml_string(&tm).unwrap();
+    assert!(
+        xml.contains("<controlx>180</controlx>") && xml.contains("<controly>80</controly>"),
+        "expected integer controlx/controly in:\n{xml}"
+    );
+    assert!(
+        !xml.contains("<controlx>180.0</controlx>") && !xml.contains("<controly>80.0</controly>"),
+        "controlx/controly must not contain decimal point:\n{xml}"
+    );
+
+    // Fractional coordinates from canvas curve dragging must also round to integers.
+    tm.transition_mut(0).unwrap().control_point = Some((2120.6, -12.4));
+    let rounded_xml = to_xml_string(&tm).unwrap();
+    assert!(
+        rounded_xml.contains("<controlx>2121</controlx>")
+            && rounded_xml.contains("<controly>-12</controly>"),
+        "expected rounded integer controlx/controly in:\n{rounded_xml}"
+    );
+}

@@ -125,6 +125,7 @@ Cada `<read>`, `<write>` e `<move>` recebe o atributo **`tape="1"` até `tape="k
 ### 3.4 Regras de Escrita
 - Para `tape_count == 1`: **omitir** o atributo `tape` nas tags `<read>`, `<write>`, `<move>`.
 - Para `tape_count > 1`: emitir `tape="1"`, ..., `tape="k"` em cada fita, na ordem `1..=k`.
+- `<controlx>` e `<controly>` **devem** ser emitidos como inteiros arredondados (sem ponto decimal, ex.: `<controlx>180</controlx>`), pois o JFLAP faz `Integer.parseInt` nessas tags e falha com `NumberFormatException` diante de floats como `180.0`.
 
 ---
 

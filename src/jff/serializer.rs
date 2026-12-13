@@ -103,8 +103,8 @@ fn write_machine_body(
         write_text_element(writer, "to", None, &transition.to.to_string())?;
 
         if let Some((cx, cy)) = transition.control_point {
-            write_text_element(writer, "controlx", None, &format_coord(cx))?;
-            write_text_element(writer, "controly", None, &format_coord(cy))?;
+            write_text_element(writer, "controlx", None, &format_int_coord(cx))?;
+            write_text_element(writer, "controly", None, &format_int_coord(cy))?;
         }
 
         let multi_tape = machine.tape_count() > 1;
@@ -215,4 +215,12 @@ fn format_coord(value: f64) -> String {
     } else {
         value.to_string()
     }
+}
+
+/// Formats transition `<controlx>` / `<controly>` coordinates as rounded 32-bit integers.
+///
+/// JFLAP's `AutomatonTransducer.readTransitions` parses these tags with `Integer.parseInt`,
+/// so emitting floats such as `"2120.0"` triggers an uncaught `NumberFormatException`.
+fn format_int_coord(value: f64) -> String {
+    (value.round() as i32).to_string()
 }
