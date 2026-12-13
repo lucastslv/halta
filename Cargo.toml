@@ -9,10 +9,27 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
+[[bin]]
+name = "halta"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive"], optional = true }
 quick-xml = "0.37"
 thiserror = "2"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5" }

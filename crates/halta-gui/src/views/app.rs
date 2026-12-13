@@ -559,6 +559,50 @@ impl HaltaState {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn sync_browser_unload_guard(dirty: bool) {
+    use std::cell::Cell;
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = "
+let haltaUnloadListener = null;
+
+export function set_halta_dirty(isDirty) {
+    if (typeof window === 'undefined') return;
+    if (isDirty) {
+        if (!haltaUnloadListener) {
+            haltaUnloadListener = (event) => {
+                event.preventDefault();
+                event.returnValue = '';
+            };
+            window.addEventListener('beforeunload', haltaUnloadListener);
+        }
+    } else if (haltaUnloadListener) {
+        window.removeEventListener('beforeunload', haltaUnloadListener);
+        haltaUnloadListener = null;
+    }
+}
+")]
+    extern "C" {
+        fn set_halta_dirty(is_dirty: bool);
+    }
+
+    thread_local! {
+        static LAST_SYNCED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    LAST_SYNCED.with(|cell| {
+        if cell.get() != Some(dirty) {
+            cell.set(Some(dirty));
+            set_halta_dirty(dirty);
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn sync_browser_unload_guard(_dirty: bool) {}
+
 /// Frame-start hook: drains async file I/O events and drives auto-play simulation steps.
 pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -639,6 +683,7 @@ pub fn poll(s: &mut HaltaState, clock: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    sync_browser_unload_guard(s.doc.dirty);
     changed
 }
 
@@ -679,6 +724,7 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.sim.step_once(&s.doc.machine, &s.doc.sim_config);
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Key::Command('q') => {
             tx.close_window();
             return true;
@@ -772,6 +818,7 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Root Rune view for Halta.
 pub fn view(state: &HaltaState, cx: &mut rune::Cx<HaltaState>) -> El {
+    sync_browser_unload_guard(state.doc.dirty);
     cx.caption_color(theme::titlebar_fg());
     let insets = cx.chrome_insets();
 
@@ -1110,12 +1157,16 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
                 }))
                 .child(menu_action("ex-pat", None, "Padrões e variáveis", "", true, |s, _| {
                     s.load_example("tm_1tape_patterns.jff", EXAMPLE_PATTERNS, &["ab"]);
-                }))
-                .child(menu_sep())
-                .child(menu_action("mi-quit", None, "Sair", "Ctrl+Q", true, |s, tx| {
-                    s.open_menu = None;
-                    tx.close_window();
                 }));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                popup = popup
+                    .child(menu_sep())
+                    .child(menu_action("mi-quit", None, "Sair", "Ctrl+Q", true, |s, tx| {
+                        s.open_menu = None;
+                        tx.close_window();
+                    }));
+            }
         }
         MenuId::Edit => {
             let tool = state.canvas.tool;

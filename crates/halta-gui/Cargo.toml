@@ -21,7 +21,7 @@ webgl = ["rune/webgl"]
 tooling = ["rune/tooling"]
 
 [dependencies]
-halta = { path = "../.." }
+halta = { path = "../..", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5", default-features = false, features = ["accessibility", "embedded-fonts", "png"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

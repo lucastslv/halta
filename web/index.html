@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="description" content="Halta — Editor e simulador de Máquinas de Turing compatível com JFLAP (.jff)" />
+  <title>Halta — Simulador de Máquinas de Turing</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./logo-64.png" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #E3E2DD;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: #1F242B;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    canvas[data-rune-canvas],
+    canvas[data-rune-cpu] {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+
+    #halta-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #E3E2DD;
+      transition: opacity 160ms ease-out;
+    }
+
+    #halta-splash.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .halta-card {
+      width: min(380px, calc(100vw - 32px));
+      background: #F3F2EE;
+      border: 1px solid #6E6D67;
+      box-shadow:
+        inset 1px 1px 0 #FFFFFF,
+        inset -1px -1px 0 #C6C5BD,
+        0 6px 20px rgba(0, 0, 0, 0.14);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .halta-card-bar {
+      height: 28px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: linear-gradient(180deg, #31527A 0%, #1E3756 100%);
+      border-bottom: 1px solid #15273E;
+      color: #F3F6FA;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .halta-card-body {
+      padding: 18px 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      text-align: center;
+    }
+
+    .halta-logo {
+      width: 48px;
+      height: 48px;
+      padding: 6px;
+      background: #FFFFFF;
+      border: 1px solid #9A9991;
+      border-radius: 3px;
+      box-sizing: border-box;
+    }
+
+    .halta-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .halta-status {
+      margin: 0;
+      font-size: 12px;
+      color: #52575F;
+      line-height: 1.45;
+    }
+
+    .halta-spinner {
+      width: 22px;
+      height: 22px;
+      border: 2.5px solid #C6C5BD;
+      border-top-color: #2A5284;
+      border-radius: 50%;
+      animation: halta-spin 0.8s linear infinite;
+    }
+
+    .halta-error {
+      display: none;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px;
+      background: #FDECEA;
+      border: 1px solid #B42318;
+      border-radius: 2px;
+      color: #7A1811;
+      font-size: 12px;
+      text-align: left;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    @keyframes halta-spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div id="halta-splash" role="status" aria-live="polite">
+    <div class="halta-card">
+      <div class="halta-card-bar">Halta — WebAssembly</div>
+      <div class="halta-card-body">
+        <img class="halta-logo" src="./logo.svg" alt="Halta" />
+        <p class="halta-title">Simulador de Máquinas de Turing</p>
+        <div id="halta-spinner" class="halta-spinner" aria-hidden="true"></div>
+        <p id="halta-status" class="halta-status">Detectando suporte gráfico (WebGPU / WebGL2)…</p>
+        <div id="halta-error" class="halta-error"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { HAS_WEBGPU, HAS_WEBGL } from './halta-config.js';
+
+    const splashEl = document.getElementById('halta-splash');
+    const statusEl = document.getElementById('halta-status');
+    const spinnerEl = document.getElementById('halta-spinner');
+    const errorEl = document.getElementById('halta-error');
+
+    function showError(message, detail) {
+      spinnerEl.style.display = 'none';
+      statusEl.textContent = message;
+      if (detail) {
+        errorEl.textContent = detail;
+        errorEl.style.display = 'block';
+      }
+    }
+
+    function hideSplash() {
+      splashEl.classList.add('hidden');
+      setTimeout(() => splashEl.remove(), 220);
+    }
+
+    async function probeWebGpu() {
+      if (!('gpu' in navigator) || !navigator.gpu) return false;
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        return adapter !== null;
+      } catch {
+        return false;
+      }
+    }
+
+    function probeWebGl2() {
+      try {
+        const c = document.createElement('canvas');
+        return Boolean(c.getContext('webgl2'));
+      } catch {
+        return false;
+      }
+    }
+
+    async function boot() {
+      const params = new URLSearchParams(window.location.search);
+      const forced = params.get('gpu'); // ?gpu=webgpu | ?gpu=webgl
+
+      let backend = null;
+      if (forced === 'webgl') {
+        if (!HAS_WEBGL) {
+          showError('Build WebGL2 não disponível.', 'Recompile com ./scripts/build-web.sh --dual-gpu ou --webgl.');
+          return;
+        }
+        backend = 'webgl';
+      } else if (forced === 'webgpu') {
+        if (!HAS_WEBGPU) {
+          showError('Build WebGPU não disponível.', 'Recompile com ./scripts/build-web.sh --dual-gpu ou --webgpu.');
+          return;
+        }
+        backend = 'webgpu';
+      } else {
+        if (HAS_WEBGPU && await probeWebGpu()) {
+          backend = 'webgpu';
+        } else if (HAS_WEBGL && probeWebGl2()) {
+          backend = 'webgl';
+        }
+      }
+
+      if (!backend) {
+        showError(
+          'Seu navegador não possui suporte ativo a WebGPU nem WebGL2.',
+          'Verifique se a aceleração de hardware está ativada nas configurações do navegador ou use uma versão recente do Chrome, Edge, Firefox ou Safari.'
+        );
+        return;
+      }
+
+      const label = backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
+      const entry = backend === 'webgpu' ? './halta_gui.js' : './halta_gui_webgl.js';
+      statusEl.textContent = `Carregando Halta (${label})…`;
+
+      try {
+        const mod = await import(entry);
+        await mod.default();
+        const ready = () => Boolean(document.querySelector('canvas[data-rune-canvas], [data-rune-error]'));
+        if (ready()) {
+          requestAnimationFrame(() => requestAnimationFrame(hideSplash));
+        } else {
+          const obs = new MutationObserver(() => {
+            if (ready()) {
+              obs.disconnect();
+              requestAnimationFrame(() => requestAnimationFrame(hideSplash));
+            }
+          });
+          obs.observe(document.body, { childList: true, subtree: true });
+          // Safety timeout in case Rune mounts with a different structure.
+          setTimeout(() => { obs.disconnect(); hideSplash(); }, 2500);
+        }
+      } catch (err) {
+        // winit on web may throw a benign control-flow sentinel exception.
+        if (String(err).includes('Using exceptions for control flow')) {
+          requestAnimationFrame(() => requestAnimationFrame(hideSplash));
+          return;
+        }
+        console.error('Falha ao inicializar Halta WASM:', err);
+        showError(
+          `Não foi possível iniciar o Halta (${label}).`,
+          String(err && err.stack ? err.stack : err)
+        );
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>
