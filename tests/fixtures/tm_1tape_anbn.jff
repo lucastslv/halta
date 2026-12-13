@@ -55,6 +55,8 @@
         <transition>
             <from>2</from>
             <to>2</to>
+            <controlx>330</controlx>
+            <controly>270</controly>
             <read>a</read>
             <write>a</write>
             <move>L</move>
@@ -62,6 +64,8 @@
         <transition>
             <from>2</from>
             <to>2</to>
+            <controlx>330</controlx>
+            <controly>270</controly>
             <read>Y</read>
             <write>Y</write>
             <move>L</move>
@@ -83,6 +87,8 @@
         <transition>
             <from>3</from>
             <to>3</to>
+            <controlx>10</controlx>
+            <controly>270</controly>
             <read>Y</read>
             <write>Y</write>
             <move>R</move>
