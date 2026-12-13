@@ -106,6 +106,10 @@ fn scene_about(s: &mut HaltaState) {
     s.show_about_modal = true;
 }
 
+fn scene_prefs(s: &mut HaltaState) {
+    s.show_preferences_modal = true;
+}
+
 pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
     let spec = AppSpec::<HaltaState> {
         min_size: Some((860.0, 560.0)),
@@ -118,6 +122,7 @@ pub fn app_spec(initial: HaltaState) -> App<HaltaState> {
             ("config", scene_config),
             ("batch", scene_batch),
             ("menu", scene_menu),
+            ("prefs", scene_prefs),
             ("about", scene_about),
         ],
         setup: Some(|s, waker| s.set_waker(waker)),
@@ -233,7 +238,7 @@ mod tests {
         // Zoom in past EDGE_LABEL_MIN_ZOOM (0.48) and verify labels reappear automatically.
         for i in 1..=12 {
             rt.wheel_event(
-                rune::WheelEvent::new(0.0, -12.0)
+                rune::WheelEvent::new(0.0, 12.0)
                     .at(640.0, 300.0)
                     .precise(true),
             );
@@ -709,6 +714,98 @@ mod tests {
         assert_eq!(rt.cursor(), Cursor::Default);
         assert!((rt.state.canvas.viewport.offset.x - (before.x + 30.0)).abs() < 1e-3);
         assert!((rt.state.canvas.viewport.offset.y - (before.y + 20.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn preferences_modal_controls_zoom_direction_and_lod() {
+        use crate::state::preferences::{DEFAULT_ZOOM_SENSITIVITY_PCT, MAX_ZOOM_SENSITIVITY_PCT};
+
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(HaltaState::default_demo(), view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+
+        // Default: wheel UP (dy > 0 in Rune) zooms IN.
+        let z0 = rt.state.canvas.viewport.zoom;
+        rt.wheel_event(rune::WheelEvent::new(0.0, 12.0).at(400.0, 300.0).precise(true));
+        rt.frame(2.0 / 60.0);
+        let z1 = rt.state.canvas.viewport.zoom;
+        assert!(z1 > z0, "wheel up should zoom in by default ({z0} -> {z1})");
+
+        // Open Arquivo -> Preferências...
+        let (fx, fy) = rt.find("menu-file").unwrap();
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(3.0 / 60.0);
+
+        let (px, py) = rt.find("mi-prefs").unwrap();
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(4.0 / 60.0);
+        assert!(rt.state.show_preferences_modal);
+        assert!(rt.find("prefs-dialog").is_some());
+
+        // Toggle invert scroll zoom + drag zoom sensitivity slider to max + disable LOD culling.
+        let (ix, iy) = rt.find("prefs-invert-zoom").unwrap();
+        rt.pointer_down(ix, iy);
+        rt.pointer_up(ix, iy);
+        rt.frame(5.0 / 60.0);
+        assert!(rt.state.prefs.invert_zoom_scroll);
+
+        let (sx, sy) = rt.find("prefs-zoom-slider").unwrap();
+        rt.pointer_down(sx, sy);
+        rt.pointer_move(sx + 200.0, sy);
+        rt.pointer_up(sx + 200.0, sy);
+        rt.frame(6.0 / 60.0);
+        assert_eq!(rt.state.prefs.zoom_sensitivity_pct, MAX_ZOOM_SENSITIVITY_PCT);
+
+        let (lx, ly) = rt.find("prefs-lod").unwrap();
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        rt.frame(7.0 / 60.0);
+        assert!(!rt.state.prefs.hide_labels_at_low_zoom);
+        assert!(!rt.state.canvas.hide_labels_at_low_zoom);
+
+        // Close modal and verify wheel UP now zooms OUT by the max slider factor (1.30).
+        let (cx, cy) = rt.find("prefs-close").unwrap();
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(8.0 / 60.0);
+        assert!(!rt.state.show_preferences_modal);
+
+        let before_inv = rt.state.canvas.viewport.zoom;
+        let expected_factor = rt.state.prefs.zoom_factor();
+        rt.wheel_event(rune::WheelEvent::new(0.0, 12.0).at(400.0, 300.0).precise(true));
+        rt.frame(9.0 / 60.0);
+        let after_inv = rt.state.canvas.viewport.zoom;
+        assert!(
+            after_inv < before_inv,
+            "inverted wheel up should zoom out ({before_inv} -> {after_inv})"
+        );
+        assert!(((before_inv / after_inv) - expected_factor).abs() < 1e-3);
+
+        // Even at low zoom (< 48%), labels remain visible when LOD is disabled.
+        rt.state.canvas.viewport.zoom = 0.30;
+        assert!(rt.state.canvas.show_detail_labels());
+
+        // Re-open preferences and verify "Restaurar Padrões" resets sensitivity and invert flag.
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(10.0 / 60.0);
+        let (px, py) = rt.find("mi-prefs").unwrap();
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(11.0 / 60.0);
+
+        let (rx, ry) = rt.find("prefs-reset").unwrap();
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.frame(12.0 / 60.0);
+        assert!(!rt.state.prefs.invert_zoom_scroll);
+        assert_eq!(rt.state.prefs.zoom_sensitivity_pct, DEFAULT_ZOOM_SENSITIVITY_PCT);
     }
 
     #[test]

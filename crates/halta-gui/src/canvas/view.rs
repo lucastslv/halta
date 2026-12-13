@@ -100,6 +100,7 @@ pub struct CanvasState {
     pub context_menu: Option<ContextMenuState>,
     pub canvas_size: Vec2,
     pub needs_initial_fit: bool,
+    pub hide_labels_at_low_zoom: bool,
     last_detail_labels: bool,
     cache: RefCell<GraphGeometryCache>,
 }
@@ -120,6 +121,7 @@ impl Default for CanvasState {
             context_menu: None,
             canvas_size: Vec2::new(1280.0, 740.0),
             needs_initial_fit: true,
+            hide_labels_at_low_zoom: true,
             cache: RefCell::new(GraphGeometryCache::default()),
         }
     }
@@ -133,7 +135,7 @@ impl CanvasState {
     /// Whether detailed text labels (transition rules and state subtitles) should render at the
     /// current zoom level.
     pub fn show_detail_labels(&self) -> bool {
-        self.viewport.zoom >= EDGE_LABEL_MIN_ZOOM
+        !self.hide_labels_at_low_zoom || self.viewport.zoom >= EDGE_LABEL_MIN_ZOOM
     }
 
     pub fn sync_live_camera(&self) {
@@ -721,7 +723,15 @@ fn handle_canvas_wheel(s: &mut HaltaState, ev: WheelEvent, tx: &mut Tx) -> bool 
     if ev.dy.abs() < 1e-4 {
         return false;
     }
-    let factor = if ev.dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
+    // In Rune's WheelEvent convention, positive `dy` moves content down (scrolling the wheel
+    // upward / away from the user), so `dy > 0` zooms in by default.
+    let zoom_in = if s.prefs.invert_zoom_scroll {
+        ev.dy < 0.0
+    } else {
+        ev.dy > 0.0
+    };
+    let step = s.prefs.zoom_factor();
+    let factor = if zoom_in { step } else { 1.0 / step };
     s.canvas.viewport.zoom_at(Vec2::new(ev.x, ev.y), factor);
     s.canvas.apply_camera_tx(tx);
     true

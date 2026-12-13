@@ -16,6 +16,9 @@ use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view}
 use crate::icons;
 use crate::state::batch::BatchState;
 use crate::state::document::DocumentModel;
+use crate::state::preferences::{
+    MAX_ZOOM_SENSITIVITY_PCT, MIN_ZOOM_SENSITIVITY_PCT, Preferences,
+};
 use crate::state::simulation::SimulationState;
 use crate::theme;
 use crate::views::batch_dock::batch_dock_view;
@@ -106,6 +109,7 @@ pub struct HaltaState {
     pub batch: BatchState,
     pub canvas: CanvasState,
     pub inspector: InspectorState,
+    pub prefs: Preferences,
     pub mode: AppMode,
     pub show_inspector: bool,
     pub inspector_width: f32,
@@ -113,6 +117,7 @@ pub struct HaltaState {
     pub show_analysis_overlays: bool,
     pub open_menu: Option<MenuId>,
     pub show_new_modal: bool,
+    pub show_preferences_modal: bool,
     pub show_shortcuts_modal: bool,
     pub show_about_modal: bool,
     pub new_tape_count: usize,
@@ -126,10 +131,17 @@ impl HaltaState {
     pub fn from_document(doc: DocumentModel) -> Self {
         let tape_count = doc.machine.tape_count();
         let (io_tx, io_rx) = mpsc::channel();
+        let prefs = Preferences::load_persisted();
         let mut canvas = CanvasState::default();
+        canvas.hide_labels_at_low_zoom = prefs.hide_labels_at_low_zoom;
         canvas.canvas_size = crate::canvas::geometry::Vec2::new(960.0, 720.0);
-        canvas.fit_to_machine(&doc.machine);
-        canvas.needs_initial_fit = true;
+        if prefs.auto_fit_on_open {
+            canvas.fit_to_machine(&doc.machine);
+            canvas.needs_initial_fit = true;
+        } else {
+            canvas.reset_zoom();
+            canvas.needs_initial_fit = false;
+        }
         let inspector = InspectorState::new(&doc);
         Self {
             doc,
@@ -138,6 +150,7 @@ impl HaltaState {
             batch: BatchState::new(tape_count),
             canvas,
             inspector,
+            prefs,
             mode: AppMode::Editor,
             show_inspector: true,
             inspector_width: 310.0,
@@ -145,6 +158,7 @@ impl HaltaState {
             show_analysis_overlays: true,
             open_menu: None,
             show_new_modal: false,
+            show_preferences_modal: false,
             show_shortcuts_modal: false,
             show_about_modal: false,
             new_tape_count: 1,
@@ -188,9 +202,16 @@ impl HaltaState {
     pub fn close_overlays(&mut self) {
         self.open_menu = None;
         self.show_new_modal = false;
+        self.show_preferences_modal = false;
         self.show_shortcuts_modal = false;
         self.show_about_modal = false;
         self.canvas.context_menu = None;
+    }
+
+    pub fn update_preferences(&mut self, f: impl FnOnce(&mut Preferences)) {
+        f(&mut self.prefs);
+        self.canvas.hide_labels_at_low_zoom = self.prefs.hide_labels_at_low_zoom;
+        self.prefs.save_persisted();
     }
 
     pub fn replace_document(&mut self, next: DocumentModel) {
@@ -208,7 +229,12 @@ impl HaltaState {
         self.sim.on_document_replaced(tapes);
         self.batch.on_document_replaced(tapes);
         self.canvas.on_document_replaced();
-        self.canvas.fit_to_machine(&self.doc.machine);
+        if self.prefs.auto_fit_on_open {
+            self.canvas.fit_to_machine(&self.doc.machine);
+        } else {
+            self.canvas.needs_initial_fit = false;
+            self.canvas.reset_zoom();
+        }
         self.inspector.sync_config_inputs(&self.doc);
         self.inspector
             .sync_for_selection(&self.doc, Selection::None, true);
@@ -692,6 +718,7 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Escape => {
             if s.show_new_modal
+                || s.show_preferences_modal
                 || s.show_shortcuts_modal
                 || s.show_about_modal
                 || s.open_menu.is_some()
@@ -762,6 +789,12 @@ pub fn on_key(s: &mut HaltaState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('s') => {
             s.save_document(tx);
+            return true;
+        }
+        Key::Command(',') => {
+            s.close_overlays();
+            s.show_preferences_modal = true;
+            tx.instant();
             return true;
         }
         Key::Command('=') | Key::Command('+') => {
@@ -913,6 +946,10 @@ pub fn view(state: &HaltaState, cx: &mut rune::Cx<HaltaState>) -> El {
 
     if state.show_new_modal {
         root = root.child(render_new_machine_modal(state));
+    }
+
+    if state.show_preferences_modal {
+        root = root.child(render_preferences_modal(state));
     }
 
     if state.show_shortcuts_modal {
@@ -1157,6 +1194,11 @@ fn render_menu_dropdown(state: &HaltaState, menu: MenuId, insets: ChromeInsets) 
                 }))
                 .child(menu_action("ex-pat", None, "Padrões e variáveis", "", true, |s, _| {
                     s.load_example("tm_1tape_patterns.jff", EXAMPLE_PATTERNS, &["ab"]);
+                }))
+                .child(menu_sep())
+                .child(menu_action("mi-prefs", None, "Preferências...", "Ctrl+,", true, |s, _| {
+                    s.close_overlays();
+                    s.show_preferences_modal = true;
                 }));
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1930,11 +1972,249 @@ fn render_new_machine_modal(state: &HaltaState) -> El {
     )
 }
 
+fn render_preferences_modal(state: &HaltaState) -> El {
+    let prefs = state.prefs;
+    let pct = prefs
+        .zoom_sensitivity_pct
+        .clamp(MIN_ZOOM_SENSITIVITY_PCT, MAX_ZOOM_SENSITIVITY_PCT);
+    let span = (MAX_ZOOM_SENSITIVITY_PCT - MIN_ZOOM_SENSITIVITY_PCT) as f32;
+    let frac = (pct - MIN_ZOOM_SENSITIVITY_PCT) as f32 / span;
+
+    const TRACK_W: f32 = 374.0;
+    const THUMB_W: f32 = 14.0;
+    let thumb_x = frac * (TRACK_W - THUMB_W);
+    let fill_w = (thumb_x + THUMB_W * 0.5).clamp(2.0, TRACK_W - 2.0);
+
+    let slider_track = el()
+        .key("prefs-zoom-slider")
+        .role("slider")
+        .label("Sensibilidade do zoom no scroll")
+        .w(TRACK_W)
+        .h(22.0)
+        .cursor(Cursor::Pointer)
+        .on_drag(|s: &mut HaltaState, d: &mut Drag, tx: &mut Tx| {
+            let usable = (d.w - THUMB_W).max(1.0);
+            let f = ((d.x - THUMB_W * 0.5) / usable).clamp(0.0, 1.0);
+            let next = MIN_ZOOM_SENSITIVITY_PCT
+                + (f * (MAX_ZOOM_SENSITIVITY_PCT - MIN_ZOOM_SENSITIVITY_PCT) as f32).round() as u8;
+            match d.phase {
+                Phase::Down | Phase::Move => {
+                    if s.prefs.zoom_sensitivity_pct != next {
+                        s.prefs.set_zoom_sensitivity_pct(next);
+                        tx.instant();
+                    }
+                }
+                Phase::Up => {
+                    s.prefs.set_zoom_sensitivity_pct(next);
+                    s.prefs.save_persisted();
+                    tx.instant();
+                }
+            }
+        })
+        .child(
+            theme::sunken_input(
+                el().absolute(0.0, 8.0)
+                    .size(TRACK_W, 6.0)
+                    .radius(2.0)
+                    .inert(),
+            )
+            .child(
+                el().absolute(1.0, 1.0)
+                    .size((fill_w - 1.0).max(0.0), 4.0)
+                    .radius(1.0)
+                    .fill(theme::accent_blue())
+                    .inert(),
+            ),
+        )
+        .child(
+            theme::raised_surface(
+                el().key("prefs-zoom-thumb")
+                    .absolute(thumb_x, 2.0)
+                    .size(THUMB_W, 18.0)
+                    .center()
+                    .inert(),
+            )
+            .child(
+                el().size(2.0, 8.0)
+                    .fill(theme::border_strong())
+                    .inert(),
+            ),
+        );
+
+    let sensitivity_card = col()
+        .w_full()
+        .px(8.0)
+        .py(7.0)
+        .gap(5.0)
+        .radius(2.0)
+        .fill(theme::chrome_light())
+        .border(1.0, theme::border_light())
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text("Sensibilidade do zoom no scroll")
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_primary()),
+                )
+                .child(
+                    theme::sunken_input(el().h(18.0).px(6.0).center()).child(
+                        text(format!("{pct}%"))
+                            .key("prefs-zoom-readout")
+                            .font(theme::FONT_MONO_SMALL)
+                            .color(theme::accent_blue()),
+                    ),
+                ),
+        )
+        .child(slider_track)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(
+                    text("Suave")
+                        .font(theme::FONT_BADGE)
+                        .color(theme::text_muted()),
+                )
+                .child(
+                    text("Rápido")
+                        .font(theme::FONT_BADGE)
+                        .color(theme::text_muted()),
+                ),
+        );
+
+    let zoom_section = col()
+        .w_full()
+        .gap(6.0)
+        .child(prefs_section_label("ZOOM E NAVEGAÇÃO"))
+        .child(prefs_toggle_row(
+            "prefs-invert-zoom",
+            "Inverter direção do zoom no scroll",
+            None,
+            prefs.invert_zoom_scroll,
+            |s: &mut HaltaState| {
+                s.update_preferences(|p| p.invert_zoom_scroll = !p.invert_zoom_scroll);
+            },
+        ))
+        .child(sensitivity_card);
+
+    let canvas_section = col()
+        .w_full()
+        .gap(6.0)
+        .child(prefs_section_label("CANVAS"))
+        .child(prefs_toggle_row(
+            "prefs-lod",
+            "Ocultar rótulos em zoom baixo (< 48%)",
+            Some("Melhora o desempenho visual em máquinas grandes"),
+            prefs.hide_labels_at_low_zoom,
+            |s: &mut HaltaState| {
+                s.update_preferences(|p| p.hide_labels_at_low_zoom = !p.hide_labels_at_low_zoom);
+            },
+        ))
+        .child(prefs_toggle_row(
+            "prefs-autofit",
+            "Enquadrar grafo automaticamente ao abrir",
+            Some("Ajusta o zoom para exibir toda a máquina ao carregar"),
+            prefs.auto_fit_on_open,
+            |s: &mut HaltaState| {
+                s.update_preferences(|p| p.auto_fit_on_open = !p.auto_fit_on_open);
+            },
+        ));
+
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .child(zoom_section)
+        .child(theme::h_groove())
+        .child(canvas_section)
+        .child(theme::h_groove())
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(dialog_btn(
+                    "prefs-reset",
+                    "Restaurar Padrões",
+                    false,
+                    |s, _| {
+                        s.update_preferences(|p| *p = Preferences::default());
+                    },
+                ))
+                .child(dialog_btn("prefs-close", "Fechar", true, |s, _| {
+                    s.show_preferences_modal = false;
+                })),
+        );
+
+    desktop_dialog_shell(
+        "prefs-backdrop",
+        "prefs-dialog",
+        "Preferências",
+        420.0,
+        |s: &mut HaltaState| s.show_preferences_modal = false,
+        body,
+    )
+}
+
+fn prefs_section_label(label: &'static str) -> El {
+    text(label)
+        .font(theme::FONT_BADGE)
+        .color(theme::text_muted())
+}
+
+fn prefs_toggle_row(
+    key: &'static str,
+    title: &'static str,
+    subtitle: Option<&'static str>,
+    checked: bool,
+    action: impl Fn(&mut HaltaState) + 'static,
+) -> El {
+    let checkbox = theme::sunken_input(el().size(14.0, 14.0).center()).child(
+        text(if checked { "✓" } else { "" })
+            .font(theme::FONT_BADGE)
+            .color(theme::accent_blue()),
+    );
+
+    let mut label_col = col().grow(1.0).gap(1.0).child(
+        text(title)
+            .font(theme::FONT_SMALL)
+            .color(theme::text_primary()),
+    );
+    if let Some(sub) = subtitle {
+        label_col = label_col.child(
+            text(sub)
+                .font(theme::FONT_BADGE)
+                .color(theme::text_muted()),
+        );
+    }
+
+    row()
+        .key(key)
+        .role("switch")
+        .checked(checked)
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(9.0)
+        .center_y()
+        .radius(2.0)
+        .fill(theme::chrome_light())
+        .border(1.0, theme::border_light())
+        .hover(theme::hover_bg())
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(checkbox)
+        .child(label_col)
+}
+
 fn render_shortcuts_modal() -> El {
     let rows_data = [
         ("Ctrl+N", "Nova Máquina de Turing"),
         ("Ctrl+O", "Abrir arquivo .jff"),
         ("Ctrl+S / Ctrl+Shift+S", "Salvar / Salvar Como"),
+        ("Ctrl+,", "Abrir Preferências"),
         ("Ctrl+Z / Ctrl+Y", "Desfazer / Refazer"),
         ("V / S / T / N / D", "Selecionar / Estado / Transição / Nota / Apagar"),
         ("Del / Backspace", "Remover elemento selecionado"),
