@@ -154,3 +154,9 @@ pub const RESET: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M3.5 6.5V3h3.5"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M4 4.2A5.2 5.2 0 1 1 3.2 9.5"/>"#,
 };
+
+pub const WINDOW_CLOSE: Icon = Icon {
+    name: "window-close",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>"#,
+};

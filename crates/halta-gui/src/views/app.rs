@@ -1832,10 +1832,22 @@ fn desktop_dialog_shell(
     on_close: impl Fn(&mut HaltaState) + Copy + 'static,
     body: El,
 ) -> El {
+    let close_btn = theme::xp_close_surface(
+        el().key(format!("{dialog_key}-close"))
+            .role("button")
+            .label("Fechar diálogo")
+            .size(20.0, 20.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(on_close)
+            .child(icon(&icons::WINDOW_CLOSE, 11.5).color(rune::Color::srgb(0xFFFFFF))),
+    );
+
     let header = row()
         .w_full()
         .h(28.0)
-        .px(10.0)
+        .pl(10.0)
+        .pr(4.0)
         .justify_between()
         .center_y()
         .fill(theme::titlebar_bottom())
@@ -1846,20 +1858,7 @@ fn desktop_dialog_shell(
                 .font(theme::FONT_TITLEBAR)
                 .color(theme::titlebar_fg()),
         )
-        .child(
-            el().key(format!("{dialog_key}-close"))
-                .role("button")
-                .label("Fechar diálogo")
-                .size(18.0, 18.0)
-                .center()
-                .radius(2.0)
-                .fill(theme::chrome_bg())
-                .border(1.0, theme::titlebar_border())
-                .hover(theme::danger_bg())
-                .cursor(Cursor::Pointer)
-                .on_press(on_close)
-                .child(text("×").font(theme::FONT_LABEL).color(theme::text_primary())),
-        );
+        .child(close_btn);
 
     let card = col()
         .key(dialog_key)

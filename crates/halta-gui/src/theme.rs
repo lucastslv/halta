@@ -332,6 +332,39 @@ pub fn primary_surface(el: El) -> El {
         })
 }
 
+/// Classic Windows XP Luna glossy crimson close button treatment for dialog titlebars.
+pub fn xp_close_surface(el: El) -> El {
+    el.radius(3.0)
+        .fill(Color::srgb(0xC92D1C))
+        .gradient(Color::srgb(0xEC785C), Color::srgb(0xB82113))
+        .border(1.0, Color::srgba(0xFFFFFFDC))
+        .hover(Color::srgb(0xE84B36))
+        .box_shadow(Shadow {
+            x: 1.0,
+            y: 1.0,
+            blur: 1.0,
+            spread: 0.0,
+            color: Color::srgba(0xFFFFFF6E),
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: -1.0,
+            y: -1.0,
+            blur: 1.0,
+            spread: 0.0,
+            color: Color::srgba(0x6B0F08A8),
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 1.5,
+            spread: 0.0,
+            color: Color::srgba(0x0A152675),
+            inset: false,
+        })
+}
+
 /// Applies a classic recessed well/input box treatment (white fill, sunken 1px edge).
 pub fn sunken_input(el: El) -> El {
     el.radius(2.0)
