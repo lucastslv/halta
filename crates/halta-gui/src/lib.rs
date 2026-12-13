@@ -665,6 +665,7 @@ mod tests {
     fn embedded_halta_logo_decodes_and_sets_app_icon() {
         assert!(crate::icons::halta_logo_small().is_some());
         assert!(crate::icons::halta_logo_large().is_some());
+        assert!(crate::icons::halta_wordmark().is_some());
         assert!(rune::set_app_icon(crate::icons::LOGO_256_PNG).is_ok());
     }
 }

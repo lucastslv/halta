@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use halta::turing::{BatchEntry, run_batch};
 use rune::{
     Anim, ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Icon, Key, KeyEvent,
-    Phase, Shadow, Tx, WakeKey, Waker, col, el, icon, row, text,
+    Phase, Shadow, SurfaceFit, Tx, WakeKey, Waker, col, el, icon, row, text,
 };
 
 use crate::canvas::view::{CanvasState, EditorTool, Selection, graph_canvas_view};
@@ -2013,40 +2013,36 @@ fn render_shortcuts_modal() -> El {
 }
 
 fn render_about_modal() -> El {
-    let mut about_logo = el()
-        .size(48.0, 48.0)
-        .padding(4.0)
-        .center()
-        .radius(3.0)
-        .fill(theme::surface_white())
-        .border(1.0, theme::border_color());
-    if let Some(px) = icons::halta_logo_large() {
-        about_logo = about_logo.child(el().w_full().h_full().pixels(px));
+    let mut header = col().w_full().center().gap(6.0).py(4.0);
+
+    if let Some(px) = icons::halta_wordmark() {
+        header = header.child(
+            el().key("about-wordmark")
+                .size(166.0, 56.0)
+                .pixels_fit(px, SurfaceFit::Fit),
+        );
     }
+
+    header = header
+        .child(
+            text("Simulador de Máquinas de Turing")
+                .font(theme::FONT_TITLE)
+                .color(theme::text_primary()),
+        )
+        .child(
+            text(concat!(
+                "Versão ",
+                env!("CARGO_PKG_VERSION"),
+                " · Motor determinístico, NDTM e multi-fita"
+            ))
+            .font(theme::FONT_SMALL)
+            .color(theme::text_secondary()),
+        );
 
     let body = col()
         .w_full()
         .gap(12.0)
-        .child(
-            row()
-                .gap(12.0)
-                .center_y()
-                .child(about_logo)
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(
-                            text("Halta — Simulador de Máquinas de Turing")
-                                .font(theme::FONT_TITLE)
-                                .color(theme::text_primary()),
-                        )
-                        .child(
-                            text("Versão 0.1.0 · Motor determinístico, NDTM e multi-fita")
-                                .font(theme::FONT_SMALL)
-                                .color(theme::text_secondary()),
-                        ),
-                ),
-        )
+        .child(header)
         .child(
             theme::sunken_input(
                 col().w_full().padding(10.0).gap(4.0)
@@ -2061,7 +2057,13 @@ fn render_about_modal() -> El {
         .child(
             row()
                 .w_full()
-                .justify_end()
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Apache-2.0 · © 2026 Lucas Telles da Silva")
+                        .font(theme::FONT_SMALL)
+                        .color(theme::text_muted()),
+                )
                 .child(dialog_btn("about-ok", "OK", true, |s, _| {
                     s.show_about_modal = false;
                 })),
@@ -2071,7 +2073,7 @@ fn render_about_modal() -> El {
         "about-backdrop",
         "about-dialog",
         "Sobre o Halta",
-        400.0,
+        420.0,
         |s: &mut HaltaState| s.show_about_modal = false,
         body,
     )

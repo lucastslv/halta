@@ -9,6 +9,8 @@ use rune::{Icon, ImageLimits, Pixels, raster_rgba_cover};
 pub const LOGO_64_PNG: &[u8] = include_bytes!("../../../assets/logo-64.png");
 /// Embedded 256×256 PNG of the official Halta logo for OS window/dock/taskbar icons and dialogs.
 pub const LOGO_256_PNG: &[u8] = include_bytes!("../../../assets/logo-256.png");
+/// Embedded 760×256 PNG of the official Halta wordmark for branding headers and dialogs.
+pub const WORDMARK_PNG: &[u8] = include_bytes!("../../../assets/wordmark.png");
 
 /// Returns cached decoded RGBA [`Pixels`] for the 64×64 Halta logo (titlebar emblem).
 pub fn halta_logo_small() -> Option<&'static Pixels> {
@@ -22,7 +24,7 @@ pub fn halta_logo_small() -> Option<&'static Pixels> {
         .as_ref()
 }
 
-/// Returns cached decoded RGBA [`Pixels`] for the 128×128 Halta logo (About dialog).
+/// Returns cached decoded RGBA [`Pixels`] for the 128×128 Halta logo.
 pub fn halta_logo_large() -> Option<&'static Pixels> {
     static CACHE: OnceLock<Option<Pixels>> = OnceLock::new();
     CACHE
@@ -30,6 +32,17 @@ pub fn halta_logo_large() -> Option<&'static Pixels> {
             raster_rgba_cover(LOGO_256_PNG, 128, ImageLimits::default())
                 .ok()
                 .map(|rgba| Pixels::from_rgba(128, 128, rgba))
+        })
+        .as_ref()
+}
+
+/// Returns cached decoded RGBA [`Pixels`] for the official Halta wordmark (About dialog).
+pub fn halta_wordmark() -> Option<&'static Pixels> {
+    static CACHE: OnceLock<Option<Pixels>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            rune::image::png_rgba_bytes(WORDMARK_PNG)
+                .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
         })
         .as_ref()
 }

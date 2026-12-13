@@ -1,6 +1,14 @@
-# Halta
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/wordmark.svg" />
+    <img src="assets/wordmark.svg" alt="Halta" height="60" />
+  </picture>
+</p>
 
-A single-tape and multi-tape Turing Machine simulator and editor written in **Rust**, compatible with JFLAP's `.jff` format.
+<p align="center">
+  A single-tape and multi-tape Turing Machine simulator and editor written in <strong>Rust</strong>, compatible with JFLAP's <code>.jff</code> format.
+</p>
 
 ## Features
 
