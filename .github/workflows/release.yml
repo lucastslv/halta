@@ -1,0 +1,130 @@
+name: Release (Linux & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64-linux
+            os: ubuntu-22.04
+            archive: tar.gz
+            bin_ext: ""
+          - label: x86_64-windows
+            os: windows-latest
+            archive: zip
+            bin_ext: ".exe"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.label }}
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/}"
+          else
+            VERSION="v$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)-dev"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "archive_base=halta-${VERSION}-${{ matrix.label }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binaries (CLI + GUI)
+        run: cargo build --release --workspace --locked
+
+      - name: Package Linux archive (.tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          STAGE="${{ steps.meta.outputs.archive_base }}"
+          mkdir -p "dist/${STAGE}"
+          cp target/release/halta "dist/${STAGE}/halta"
+          cp target/release/halta-gui "dist/${STAGE}/halta-gui"
+          cp LICENSE README.md "dist/${STAGE}/"
+          cp assets/halta.desktop assets/logo-256.png "dist/${STAGE}/"
+          chmod +x "dist/${STAGE}/halta" "dist/${STAGE}/halta-gui"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Package Windows archive (.zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $stage = "${{ steps.meta.outputs.archive_base }}"
+          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
+          Copy-Item "target/release/halta.exe" "dist/$stage/halta.exe"
+          Copy-Item "target/release/halta-gui.exe" "dist/$stage/halta-gui.exe"
+          Copy-Item "LICENSE", "README.md" "dist/$stage/"
+          Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip" -Force
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.label }}
+          path: dist/${{ steps.meta.outputs.archive_base }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Create Draft GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: bundle-*
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
