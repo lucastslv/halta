@@ -2509,7 +2509,7 @@ fn render_about_modal() -> El {
         .child(header)
         .child(
             theme::sunken_input(
-                col().w_full().padding(10.0).gap(8.0)
+                col().w_full().px(14.0).py(12.0).gap(10.0)
                     .child(
                         text("Simulador e editor interativo de Máquinas de Turing determinísticas, não determinísticas e multi-fita, escrito em Rust com o framework Rune. Oferece depuração passo a passo, análise estática, testes em lote e compatibilidade com arquivos do JFLAP.")
                             .font(theme::FONT_BODY)
@@ -2543,7 +2543,7 @@ fn render_about_modal() -> El {
         "about-backdrop",
         "about-dialog",
         "Sobre o Halta",
-        420.0,
+        510.0,
         |s: &mut HaltaState| s.show_about_modal = false,
         body,
     )
