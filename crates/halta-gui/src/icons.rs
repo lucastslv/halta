@@ -1,9 +1,47 @@
-//! Crisp monochrome 16×16 vector icons for Halta's traditional desktop toolbar
+//! Classic multicolor layered 16×16 desktop workstation icons for Halta
 //! and embedded full-color Halta brand logo assets (`assets/logo-*.png`).
 
 use std::sync::OnceLock;
 
-use rune::{Icon, ImageLimits, Pixels, raster_rgba_cover};
+use rune::{Color, El, Icon, ImageLimits, Pixels, el, icon, raster_rgba_cover};
+
+/// A single vector layer inside a classic multicolor [`ColorIcon`].
+#[derive(Clone, Copy)]
+pub struct IconLayer {
+    pub shape: &'static Icon,
+    /// `0xRRGGBBAA` color on light tactile chrome surfaces.
+    pub light: u32,
+    /// `0xRRGGBBAA` color on dark steel-navy primary buttons.
+    pub on_dark: u32,
+}
+
+/// Multi-layer 16×16 crisp vector icon styled in the classic workstation palette.
+pub struct ColorIcon {
+    pub layers: &'static [IconLayer],
+}
+
+/// Renders a [`ColorIcon`] as stacked vector layers at exact `size × size`.
+pub fn render_color_icon(spec: &ColorIcon, size: f32, on_dark: bool, enabled: bool) -> El {
+    let mut box_el = el().size(size, size).inert();
+    for layer in spec.layers {
+        let mut rgba = if on_dark { layer.on_dark } else { layer.light };
+        if !enabled {
+            let r = ((rgba >> 24) & 0xFF) as f32;
+            let g = ((rgba >> 16) & 0xFF) as f32;
+            let b = ((rgba >> 8) & 0xFF) as f32;
+            let a = (rgba & 0xFF) as f32;
+            let lum = (0.299 * r + 0.587 * g + 0.114 * b).clamp(105.0, 185.0) as u32;
+            let muted_a = ((a * 0.52) as u32).min(255);
+            rgba = (lum << 24) | (lum << 16) | (lum << 8) | muted_a;
+        }
+        box_el = box_el.child(
+            icon(layer.shape, size)
+                .color(Color::srgba(rgba))
+                .absolute(0.0, 0.0),
+        );
+    }
+    box_el
+}
 
 /// Embedded 64×64 PNG of the official Halta logo for compact UI badges.
 pub const LOGO_64_PNG: &[u8] = include_bytes!("../../../assets/logo-64.png");
@@ -46,6 +84,385 @@ pub fn halta_wordmark() -> Option<&'static Pixels> {
         })
         .as_ref()
 }
+
+// ---------------------------------------------------------------------------
+// Classic Multicolor Layered Workstation Icons (16×16)
+// ---------------------------------------------------------------------------
+
+// Select cursor: subtle shadow + crisp white pointer + deep slate outline
+const SELECT_SHADOW: Icon = Icon {
+    name: "c-select-shadow",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M4.2 3.1L13.1 9.5L9.1 10.3L11.0 14.1L9.2 14.9L7.3 11.1L4.2 13.5Z"/>"#,
+};
+const SELECT_FILL: Icon = Icon {
+    name: "c-select-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M3.5 2.2L12.5 8.6L8.4 9.5L10.3 13.4L8.5 14.2L6.6 10.3L3.5 12.8Z"/>"#,
+};
+const SELECT_STROKE: Icon = Icon {
+    name: "c-select-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" d="M3.5 2.2L12.5 8.6L8.4 9.5L10.3 13.4L8.5 14.2L6.6 10.3L3.5 12.8Z"/>"#,
+};
+pub const COLOR_TOOL_SELECT: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &SELECT_SHADOW, light: 0x1A243338, on_dark: 0x00000044 },
+        IconLayer { shape: &SELECT_FILL, light: 0xFFFFFFFF, on_dark: 0xFFFFFFFF },
+        IconLayer { shape: &SELECT_STROKE, light: 0x1E2630FF, on_dark: 0x1A2433FF },
+    ],
+};
+
+// State tool: mini Halta parchment-yellow state + highlight + ink rim + emerald "+"
+const STATE_FILL: Icon = Icon {
+    name: "c-state-fill",
+    view: 16.0,
+    body: r#"<circle cx="6.6" cy="9.4" r="4.5" fill="currentColor"/>"#,
+};
+const STATE_GLINT: Icon = Icon {
+    name: "c-state-glint",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" d="M4.2 7.7a3.1 3.1 0 0 1 3.0-1.5"/>"#,
+};
+const STATE_STROKE: Icon = Icon {
+    name: "c-state-stroke",
+    view: 16.0,
+    body: r#"<circle cx="6.6" cy="9.4" r="4.5" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
+};
+const STATE_PLUS_HALO: Icon = Icon {
+    name: "c-state-plus-halo",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" d="M12.5 1.7v3.6M10.7 3.5h3.6"/>"#,
+};
+const STATE_PLUS: Icon = Icon {
+    name: "c-state-plus",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" d="M12.5 1.7v3.6M10.7 3.5h3.6"/>"#,
+};
+pub const COLOR_TOOL_STATE: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &STATE_FILL, light: 0xFFEC8BFF, on_dark: 0xFFEC8BFF },
+        IconLayer { shape: &STATE_GLINT, light: 0xFFFBE0DD, on_dark: 0xFFFBE0DD },
+        IconLayer { shape: &STATE_STROKE, light: 0x22262BFF, on_dark: 0x1A1E24FF },
+        IconLayer { shape: &STATE_PLUS_HALO, light: 0xFFFFFFBB, on_dark: 0x1E3756AA },
+        IconLayer { shape: &STATE_PLUS, light: 0x1D7A3BFF, on_dark: 0x7CE6A0FF },
+    ],
+};
+
+// Transition tool: mini yellow state node -> steel-navy curved arrow
+const TRANS_NODE_FILL: Icon = Icon {
+    name: "c-trans-node-fill",
+    view: 16.0,
+    body: r#"<circle cx="3.6" cy="11.9" r="2.2" fill="currentColor"/>"#,
+};
+const TRANS_NODE_STROKE: Icon = Icon {
+    name: "c-trans-node-stroke",
+    view: 16.0,
+    body: r#"<circle cx="3.6" cy="11.9" r="2.2" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+const TRANS_ARROW: Icon = Icon {
+    name: "c-trans-arrow",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M4.9 10.1Q6.8 5.3 11.2 4.5"/><path fill="currentColor" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round" d="M14.1 3.8L9.8 2.6L10.7 6.5Z"/>"#,
+};
+pub const COLOR_TOOL_TRANSITION: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &TRANS_NODE_FILL, light: 0xFFEC8BFF, on_dark: 0xFFEC8BFF },
+        IconLayer { shape: &TRANS_NODE_STROKE, light: 0x22262BFF, on_dark: 0x22262BFF },
+        IconLayer { shape: &TRANS_ARROW, light: 0x234D7DFF, on_dark: 0xDCEBFCFF },
+    ],
+};
+
+// Note tool: Halta sticky yellow pad + warm folded corner + sepia lines + ochre border
+const NOTE_BODY: Icon = Icon {
+    name: "c-note-body",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M2.5 2.5h11v7.5L10 13.5H2.5V2.5Z"/>"#,
+};
+const NOTE_FOLD: Icon = Icon {
+    name: "c-note-fold",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M10 13.5V10h3.5Z"/>"#,
+};
+const NOTE_LINES: Icon = Icon {
+    name: "c-note-lines",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" d="M4.8 5.8h6.2M4.8 8.6h3.6"/>"#,
+};
+const NOTE_STROKE: Icon = Icon {
+    name: "c-note-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" d="M2.5 2.5h11v7.5L10 13.5H2.5V2.5Z"/><path fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" d="M10 13.5V10h3.5"/>"#,
+};
+pub const COLOR_TOOL_NOTE: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &NOTE_BODY, light: 0xFDF4B8FF, on_dark: 0xFDF4B8FF },
+        IconLayer { shape: &NOTE_FOLD, light: 0xDFC45AFF, on_dark: 0xDFC45AFF },
+        IconLayer { shape: &NOTE_LINES, light: 0x8F7526FF, on_dark: 0x8F7526FF },
+        IconLayer { shape: &NOTE_STROKE, light: 0x997C18FF, on_dark: 0x8A6F14FF },
+    ],
+};
+
+// Delete tool: classic steel workstation trash can with crimson-red lid
+const DEL_CAN_FILL: Icon = Icon {
+    name: "c-del-can-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M4.1 4.4l.6 8.5a1.1 1.1 0 0 0 1.1 1.1h4.4a1.1 1.1 0 0 0 1.1-1.1l.6-8.5Z"/>"#,
+};
+const DEL_CAN_GLINT: Icon = Icon {
+    name: "c-del-can-glint",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" d="M5.6 6.4l.3 5.2"/>"#,
+};
+const DEL_CAN_STROKE: Icon = Icon {
+    name: "c-del-can-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" d="M4.1 4.4l.6 8.5a1.1 1.1 0 0 0 1.1 1.1h4.4a1.1 1.1 0 0 0 1.1-1.1l.6-8.5"/><path fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" d="M6.8 6.8v4.3M9.2 6.8v4.3"/>"#,
+};
+const DEL_LID: Icon = Icon {
+    name: "c-del-lid",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d="M2.6 4.2h10.8M6 4.0V2.6a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7V4.0"/>"#,
+};
+pub const COLOR_TOOL_DELETE: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &DEL_CAN_FILL, light: 0xD8DEE6FF, on_dark: 0xD8DEE6FF },
+        IconLayer { shape: &DEL_CAN_GLINT, light: 0xFFFFFFCC, on_dark: 0xFFFFFFCC },
+        IconLayer { shape: &DEL_CAN_STROKE, light: 0x3D4652FF, on_dark: 0x2B333DFF },
+        IconLayer { shape: &DEL_LID, light: 0xB8271EFF, on_dark: 0xF57369FF },
+    ],
+};
+
+// Undo / Redo: classic Tango/Office-XP sculpted steel-blue curved arrows
+const UNDO_FILL: Icon = Icon {
+    name: "c-undo-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M2.0 5.7L6.5 2.2V4.5H9.6A4.1 4.1 0 0 1 9.6 12.7H5.4V10.3H9.6A1.7 1.7 0 0 0 9.6 6.9H6.5V9.2Z"/>"#,
+};
+const UNDO_GLINT: Icon = Icon {
+    name: "c-undo-glint",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="0.95" stroke-linecap="round" d="M5.6 4.9H9.5a3.3 3.3 0 0 1 2.5 1.2"/>"#,
+};
+const UNDO_STROKE: Icon = Icon {
+    name: "c-undo-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M2.0 5.7L6.5 2.2V4.5H9.6A4.1 4.1 0 0 1 9.6 12.7H5.4V10.3H9.6A1.7 1.7 0 0 0 9.6 6.9H6.5V9.2Z"/>"#,
+};
+pub const COLOR_UNDO: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &UNDO_FILL, light: 0x3A74B8FF, on_dark: 0x7EB5F0FF },
+        IconLayer { shape: &UNDO_GLINT, light: 0xB3D6FA99, on_dark: 0xFFFFFF88 },
+        IconLayer { shape: &UNDO_STROKE, light: 0x1D3F69FF, on_dark: 0x162F4FFF },
+    ],
+};
+
+const REDO_FILL: Icon = Icon {
+    name: "c-redo-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M14.0 5.7L9.5 2.2V4.5H6.4A4.1 4.1 0 0 0 6.4 12.7H10.6V10.3H6.4A1.7 1.7 0 0 1 6.4 6.9H9.5V9.2Z"/>"#,
+};
+const REDO_GLINT: Icon = Icon {
+    name: "c-redo-glint",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="0.95" stroke-linecap="round" d="M10.4 4.9H6.5a3.3 3.3 0 0 0-2.5 1.2"/>"#,
+};
+const REDO_STROKE: Icon = Icon {
+    name: "c-redo-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M14.0 5.7L9.5 2.2V4.5H6.4A4.1 4.1 0 0 0 6.4 12.7H10.6V10.3H6.4A1.7 1.7 0 0 1 6.4 6.9H9.5V9.2Z"/>"#,
+};
+pub const COLOR_REDO: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &REDO_FILL, light: 0x3A74B8FF, on_dark: 0x7EB5F0FF },
+        IconLayer { shape: &REDO_GLINT, light: 0xB3D6FA99, on_dark: 0xFFFFFF88 },
+        IconLayer { shape: &REDO_STROKE, light: 0x1D3F69FF, on_dark: 0x162F4FFF },
+    ],
+};
+
+// Zoom fit: steel-navy brackets + sky-blue center viewport
+const FIT_CENTER_FILL: Icon = Icon {
+    name: "c-fit-center-fill",
+    view: 16.0,
+    body: r#"<rect x="5.4" y="5.4" width="5.2" height="5.2" rx="0.9" fill="currentColor"/>"#,
+};
+const FIT_CENTER_STROKE: Icon = Icon {
+    name: "c-fit-center-stroke",
+    view: 16.0,
+    body: r#"<rect x="5.4" y="5.4" width="5.2" height="5.2" rx="0.9" fill="none" stroke="currentColor" stroke-width="1.2"/>"#,
+};
+const FIT_BRACKETS: Icon = Icon {
+    name: "c-fit-brackets",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M2.2 5.2V3a.8.8 0 0 1 .8-.8h2.2M10.8 2.2H13a.8.8 0 0 1 .8.8v2.2M13.8 10.8V13a.8.8 0 0 1-.8.8h-2.2M5.2 13.8H3a.8.8 0 0 1-.8-.8v-2.2"/>"#,
+};
+pub const COLOR_ZOOM_FIT: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &FIT_CENTER_FILL, light: 0xC9E2FAFF, on_dark: 0xC9E2FAFF },
+        IconLayer { shape: &FIT_CENTER_STROKE, light: 0x2F5E94FF, on_dark: 0x2F5E94FF },
+        IconLayer { shape: &FIT_BRACKETS, light: 0x24303EFF, on_dark: 0xF3F6FAFF },
+    ],
+};
+
+// Analysis: classic magnifying glass with icy blue glass, white glint, bronze handle
+const ANA_GLASS: Icon = Icon {
+    name: "c-ana-glass",
+    view: 16.0,
+    body: r#"<circle cx="6.8" cy="6.8" r="4.4" fill="currentColor"/>"#,
+};
+const ANA_GLINT: Icon = Icon {
+    name: "c-ana-glint",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" d="M4.8 5.5a2.4 2.4 0 0 1 2.4-1.3"/>"#,
+};
+const ANA_HANDLE: Icon = Icon {
+    name: "c-ana-handle",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M10.3 10.3L13.6 13.6"/>"#,
+};
+const ANA_RIM: Icon = Icon {
+    name: "c-ana-rim",
+    view: 16.0,
+    body: r#"<circle cx="6.8" cy="6.8" r="4.4" fill="none" stroke="currentColor" stroke-width="1.4"/>"#,
+};
+pub const COLOR_ANALYSIS: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &ANA_GLASS, light: 0xCBE5FCFF, on_dark: 0xCBE5FCFF },
+        IconLayer { shape: &ANA_GLINT, light: 0xFFFFFFEE, on_dark: 0xFFFFFFEE },
+        IconLayer { shape: &ANA_HANDLE, light: 0x9C5F1CFF, on_dark: 0xE6A756FF },
+        IconLayer { shape: &ANA_RIM, light: 0x254770FF, on_dark: 0xDCEBFCFF },
+    ],
+};
+
+// Inspector: miniature classic Halta window (white canvas + navy titlebar + blue side pane)
+const INSP_BG: Icon = Icon {
+    name: "c-insp-bg",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.2" fill="currentColor"/>"#,
+};
+const INSP_PANE: Icon = Icon {
+    name: "c-insp-pane",
+    view: 16.0,
+    body: r#"<rect x="9.3" y="4.8" width="4.7" height="8.7" fill="currentColor"/>"#,
+};
+const INSP_TITLEBAR: Icon = Icon {
+    name: "c-insp-titlebar",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="2.6" rx="0.8" fill="currentColor"/>"#,
+};
+const INSP_FRAME: Icon = Icon {
+    name: "c-insp-frame",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.25"/><path fill="none" stroke="currentColor" stroke-width="1.15" d="M9.3 5.0v8.5M10.8 7.5h1.8M10.8 9.8h1.8"/>"#,
+};
+pub const COLOR_INSPECTOR: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &INSP_BG, light: 0xFFFFFFFF, on_dark: 0xFFFFFFFF },
+        IconLayer { shape: &INSP_PANE, light: 0xC9DFF7FF, on_dark: 0xC9DFF7FF },
+        IconLayer { shape: &INSP_TITLEBAR, light: 0x31527AFF, on_dark: 0x31527AFF },
+        IconLayer { shape: &INSP_FRAME, light: 0x2E3B4BFF, on_dark: 0x1E2A38FF },
+    ],
+};
+
+// Simulator controls: Reset (warm amber-steel), Step (white/blue + amber bar), Play (emerald), Pause, Fast-Forward (steel-blue)
+const RESET_ARC: Icon = Icon {
+    name: "c-reset-arc",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" d="M4.2 4.6A5.0 5.0 0 1 1 3.5 9.9"/><path fill="currentColor" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round" d="M2.4 2.5v3.9h3.9Z"/>"#,
+};
+pub const COLOR_RESET: ColorIcon = ColorIcon {
+    layers: &[IconLayer {
+        shape: &RESET_ARC,
+        light: 0xB8620AFF,
+        on_dark: 0xF5B942FF,
+    }],
+};
+
+const PLAY_FILL: Icon = Icon {
+    name: "c-play-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M4.2 3.0L13.0 8.0L4.2 13.0Z"/>"#,
+};
+const PLAY_GLINT: Icon = Icon {
+    name: "c-play-glint",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.0" stroke-linecap="round" d="M5.4 5.0L9.8 7.5"/>"#,
+};
+const PLAY_STROKE: Icon = Icon {
+    name: "c-play-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" d="M4.2 3.0L13.0 8.0L4.2 13.0Z"/>"#,
+};
+pub const COLOR_PLAY: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &PLAY_FILL, light: 0x248F46FF, on_dark: 0x6BE08EFF },
+        IconLayer { shape: &PLAY_GLINT, light: 0xA8F0BEAA, on_dark: 0xFFFFFF99 },
+        IconLayer { shape: &PLAY_STROKE, light: 0x135428FF, on_dark: 0x135428FF },
+    ],
+};
+
+const PAUSE_FILL: Icon = Icon {
+    name: "c-pause-fill",
+    view: 16.0,
+    body: r#"<rect x="3.8" y="3.0" width="3.1" height="10.0" rx="0.7" fill="currentColor"/><rect x="9.1" y="3.0" width="3.1" height="10.0" rx="0.7" fill="currentColor"/>"#,
+};
+const PAUSE_STROKE: Icon = Icon {
+    name: "c-pause-stroke",
+    view: 16.0,
+    body: r#"<rect x="3.8" y="3.0" width="3.1" height="10.0" rx="0.7" fill="none" stroke="currentColor" stroke-width="1.15"/><rect x="9.1" y="3.0" width="3.1" height="10.0" rx="0.7" fill="none" stroke="currentColor" stroke-width="1.15"/>"#,
+};
+pub const COLOR_PAUSE: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &PAUSE_FILL, light: 0x346CAEFF, on_dark: 0xF3F6FAFF },
+        IconLayer { shape: &PAUSE_STROKE, light: 0x1A3C66FF, on_dark: 0x162A44CC },
+    ],
+};
+
+const STEP_TRI_FILL: Icon = Icon {
+    name: "c-step-tri-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M2.8 3.2L9.5 8.0L2.8 12.8Z"/>"#,
+};
+const STEP_TRI_STROKE: Icon = Icon {
+    name: "c-step-tri-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" d="M2.8 3.2L9.5 8.0L2.8 12.8Z"/>"#,
+};
+const STEP_BAR_FILL: Icon = Icon {
+    name: "c-step-bar-fill",
+    view: 16.0,
+    body: r#"<rect x="11.0" y="3.2" width="2.3" height="9.6" rx="0.6" fill="currentColor"/>"#,
+};
+const STEP_BAR_STROKE: Icon = Icon {
+    name: "c-step-bar-stroke",
+    view: 16.0,
+    body: r#"<rect x="11.0" y="3.2" width="2.3" height="9.6" rx="0.6" fill="none" stroke="currentColor" stroke-width="1.05"/>"#,
+};
+pub const COLOR_STEP: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &STEP_TRI_FILL, light: 0x346CAEFF, on_dark: 0xF3F6FAFF },
+        IconLayer { shape: &STEP_TRI_STROKE, light: 0x1A3C66FF, on_dark: 0x162A4499 },
+        IconLayer { shape: &STEP_BAR_FILL, light: 0xF5B942FF, on_dark: 0xF5B942FF },
+        IconLayer { shape: &STEP_BAR_STROKE, light: 0x8F5E08FF, on_dark: 0x7A4E04CC },
+    ],
+};
+
+const FF_FILL: Icon = Icon {
+    name: "c-ff-fill",
+    view: 16.0,
+    body: r#"<path fill="currentColor" d="M2.0 3.6L7.7 8.0L2.0 12.4Z"/><path fill="currentColor" d="M8.3 3.6L14.0 8.0L8.3 12.4Z"/>"#,
+};
+const FF_STROKE: Icon = Icon {
+    name: "c-ff-stroke",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M2.0 3.6L7.7 8.0L2.0 12.4Z"/><path fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M8.3 3.6L14.0 8.0L8.3 12.4Z"/>"#,
+};
+pub const COLOR_FAST_FORWARD: ColorIcon = ColorIcon {
+    layers: &[
+        IconLayer { shape: &FF_FILL, light: 0x346CAEFF, on_dark: 0x84B9F2FF },
+        IconLayer { shape: &FF_STROKE, light: 0x1A3C66FF, on_dark: 0x162A44CC },
+    ],
+};
 
 pub const FILE_NEW: Icon = Icon {
     name: "file-new",

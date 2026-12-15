@@ -2,7 +2,7 @@
 //! live multi-tape view, NDTM frontier management, and computation trace strip.
 
 use halta::turing::{ConfigStatus, RunOutcome};
-use rune::{Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
 
 use crate::icons;
 use crate::theme;
@@ -63,7 +63,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         .flex_wrap()
         .child(sim_btn(
             "sim-start",
-            &icons::RESET,
+            &icons::COLOR_RESET,
             if state.sim.session.is_some() {
                 "Resetar"
             } else {
@@ -76,7 +76,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         ))
         .child(sim_btn(
             "sim-step",
-            &icons::STEP,
+            &icons::COLOR_STEP,
             "Passo (F10)",
             true,
             |s: &mut HaltaState, _: &mut Tx| {
@@ -85,7 +85,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         ))
         .child(sim_btn(
             "sim-play",
-            if is_playing { &icons::PAUSE } else { &icons::PLAY },
+            if is_playing { &icons::COLOR_PAUSE } else { &icons::COLOR_PLAY },
             if is_playing { "Pausar" } else { "Play" },
             is_playing,
             |s: &mut HaltaState, tx: &mut Tx| {
@@ -100,7 +100,7 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         ))
         .child(sim_btn(
             "sim-fast",
-            &icons::FAST_FORWARD,
+            &icons::COLOR_FAST_FORWARD,
             "Fast Run",
             false,
             |s: &mut HaltaState, _: &mut Tx| {
@@ -437,7 +437,7 @@ fn render_frontier_panel(
 
 fn sim_btn(
     key: &'static str,
-    svg: &'static Icon,
+    svg: &'static icons::ColorIcon,
     label: &'static str,
     primary: bool,
     action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
@@ -450,7 +450,7 @@ fn sim_btn(
     let base = el()
         .key(key)
         .role("button")
-        .h(24.0)
+        .h(25.0)
         .px(8.0)
         .center()
         .cursor(Cursor::Pointer)
@@ -459,7 +459,7 @@ fn sim_btn(
             row()
                 .gap(5.0)
                 .center()
-                .child(icon(svg, 12.0).color(fg))
+                .child(icons::render_color_icon(svg, 15.0, primary, true))
                 .child(text(label).font(theme::FONT_LABEL).color(fg)),
         );
 

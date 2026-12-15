@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use halta::project::{CanvasView, JffExportWarning, ProjectFormat, TestCase};
 use halta::turing::{BatchEntry, run_batch};
 use rune::{
-    Anim, ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Icon, Key, KeyEvent,
+    Anim, ChromeInsets, Cursor, Drag, El, FileDialogOptions, FileHandle, Key, KeyEvent,
     Phase, Shadow, SurfaceFit, Tx, WakeKey, Waker, col, el, icon, row, text,
 };
 
@@ -1806,32 +1806,30 @@ fn render_toolbar(state: &HaltaState) -> El {
         .gap(3.0)
         .center_y()
         .child(
-            tb_icon_btn("tb-undo", &icons::UNDO, None, false, |s, _| {
+            tb_icon_btn("tb-undo", &icons::COLOR_UNDO, None, false, state.doc.can_undo(), |s, _| {
                 if s.doc.undo() {
                     s.on_machine_mutated();
                 }
             })
-            .label("Desfazer")
-            .disabled(!state.doc.can_undo()),
+            .label("Desfazer"),
         )
         .child(
-            tb_icon_btn("tb-redo", &icons::REDO, None, false, |s, _| {
+            tb_icon_btn("tb-redo", &icons::COLOR_REDO, None, false, state.doc.can_redo(), |s, _| {
                 if s.doc.redo() {
                     s.on_machine_mutated();
                 }
             })
-            .label("Refazer")
-            .disabled(!state.doc.can_redo()),
+            .label("Refazer"),
         );
 
     let tools_group = row()
         .gap(3.0)
         .center_y()
-        .child(tool_btn("tool-select", &icons::TOOL_SELECT, "Selecionar", active_tool == EditorTool::Select, EditorTool::Select))
-        .child(tool_btn("tool-state", &icons::TOOL_STATE, "Estado", active_tool == EditorTool::AddState, EditorTool::AddState))
-        .child(tool_btn("tool-trans", &icons::TOOL_TRANSITION, "Transição", active_tool == EditorTool::AddTransition, EditorTool::AddTransition))
-        .child(tool_btn("tool-note", &icons::TOOL_NOTE, "Nota", active_tool == EditorTool::AddNote, EditorTool::AddNote))
-        .child(tool_btn("tool-del", &icons::TOOL_DELETE, "Apagar", active_tool == EditorTool::Delete, EditorTool::Delete));
+        .child(tool_btn("tool-select", &icons::COLOR_TOOL_SELECT, "Selecionar", active_tool == EditorTool::Select, EditorTool::Select))
+        .child(tool_btn("tool-state", &icons::COLOR_TOOL_STATE, "Estado", active_tool == EditorTool::AddState, EditorTool::AddState))
+        .child(tool_btn("tool-trans", &icons::COLOR_TOOL_TRANSITION, "Transição", active_tool == EditorTool::AddTransition, EditorTool::AddTransition))
+        .child(tool_btn("tool-note", &icons::COLOR_TOOL_NOTE, "Nota", active_tool == EditorTool::AddNote, EditorTool::AddNote))
+        .child(tool_btn("tool-del", &icons::COLOR_TOOL_DELETE, "Apagar", active_tool == EditorTool::Delete, EditorTool::Delete));
 
     let view_group = row()
         .gap(3.0)
@@ -1845,7 +1843,7 @@ fn render_toolbar(state: &HaltaState) -> El {
                 el().key("tb-zpct")
                     .role("button")
                     .label("Redefinir zoom para 100%")
-                    .h(24.0)
+                    .h(25.0)
                     .w(44.0)
                     .center(),
             )
@@ -1867,16 +1865,17 @@ fn render_toolbar(state: &HaltaState) -> El {
             s.canvas.zoom_by(1.15);
             s.canvas.apply_camera_tx(tx);
         }))
-        .child(tb_icon_btn("tb-fit", &icons::ZOOM_FIT, Some("Enquadrar"), false, |s, tx| {
+        .child(tb_icon_btn("tb-fit", &icons::COLOR_ZOOM_FIT, Some("Enquadrar"), false, true, |s, tx| {
             s.canvas.fit_to_machine(&s.doc.machine);
             tx.instant();
         }))
         .child(
             tb_icon_btn(
                 "tb-analysis",
-                &icons::ANALYSIS,
+                &icons::COLOR_ANALYSIS,
                 None,
                 state.show_analysis_overlays,
+                true,
                 |s, _| {
                     s.show_analysis_overlays = !s.show_analysis_overlays;
                 },
@@ -1885,9 +1884,10 @@ fn render_toolbar(state: &HaltaState) -> El {
         )
         .child(tb_icon_btn(
             "tb-inspector",
-            &icons::INSPECTOR,
+            &icons::COLOR_INSPECTOR,
             Some("Inspetor"),
             state.show_inspector,
+            true,
             |s, _| {
                 s.show_inspector = !s.show_inspector;
             },
@@ -2553,12 +2553,15 @@ fn render_about_modal() -> El {
 
 fn tb_icon_btn(
     key: &'static str,
-    svg: &'static Icon,
+    svg: &'static icons::ColorIcon,
     label: Option<&'static str>,
     active: bool,
+    enabled: bool,
     action: impl Fn(&mut HaltaState, &mut Tx) + 'static,
 ) -> El {
-    let fg = if active {
+    let fg = if !enabled {
+        theme::text_muted()
+    } else if active {
         theme::accent_blue()
     } else {
         theme::text_primary()
@@ -2567,26 +2570,32 @@ fn tb_icon_btn(
     let mut content = row()
         .gap(5.0)
         .center()
-        .child(icon(svg, 13.0).color(fg));
+        .child(icons::render_color_icon(svg, 16.0, false, enabled));
 
     if let Some(lbl) = label {
         content = content.child(text(lbl).font(theme::FONT_LABEL).color(fg));
     }
 
-    let base = el()
+    let mut base = el()
         .key(key)
         .role("button")
-        .h(24.0)
+        .h(25.0)
         .px(if label.is_some() { 7.0 } else { 5.0 })
         .center()
-        .cursor(Cursor::Pointer)
-        .on_press(action)
         .child(content);
+
+    if enabled {
+        base = base.cursor(Cursor::Pointer).on_press(action);
+    } else {
+        base = base.disabled(true);
+    }
 
     if active {
         theme::pressed_surface(base)
-    } else {
+    } else if enabled {
         theme::raised_surface(base).hover(theme::chrome_light())
+    } else {
+        theme::raised_surface(base)
     }
 }
 
@@ -2605,7 +2614,7 @@ fn tb_text_btn(
     let base = el()
         .key(key)
         .role("button")
-        .h(24.0)
+        .h(25.0)
         .px(7.0)
         .center()
         .cursor(Cursor::Pointer)
@@ -2683,12 +2692,12 @@ fn dialog_btn(
 
 fn tool_btn(
     key: &'static str,
-    svg: &'static Icon,
+    svg: &'static icons::ColorIcon,
     label: &'static str,
     active: bool,
     tool: EditorTool,
 ) -> El {
-    tb_icon_btn(key, svg, Some(label), active, move |s: &mut HaltaState, _| {
+    tb_icon_btn(key, svg, Some(label), active, true, move |s: &mut HaltaState, _| {
         s.canvas.set_tool(tool);
     })
 }
