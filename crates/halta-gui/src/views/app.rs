@@ -2498,13 +2498,9 @@ fn render_about_modal() -> El {
                 .color(theme::text_primary()),
         )
         .child(
-            text(concat!(
-                "Versão ",
-                env!("CARGO_PKG_VERSION"),
-                " · Motor determinístico, NDTM e multi-fita"
-            ))
-            .font(theme::FONT_SMALL)
-            .color(theme::text_secondary()),
+            text(concat!("Versão ", env!("CARGO_PKG_VERSION")))
+                .font(theme::FONT_SMALL)
+                .color(theme::text_secondary()),
         );
 
     let body = col()
@@ -2513,11 +2509,17 @@ fn render_about_modal() -> El {
         .child(header)
         .child(
             theme::sunken_input(
-                col().w_full().padding(10.0).gap(4.0)
+                col().w_full().padding(10.0).gap(8.0)
                     .child(
-                        text("Editor e simulador com formato nativo .halta e compatibilidade com JFLAP (.jff), análise estática, execução em lote (Multiple Run) e renderização vetorial acelerada por GPU.")
+                        text("Simulador e editor interativo de Máquinas de Turing determinísticas, não determinísticas e multi-fita, escrito em Rust com o framework Rune. Oferece depuração passo a passo, análise estática, testes em lote e compatibilidade com arquivos do JFLAP.")
                             .font(theme::FONT_BODY)
                             .color(theme::text_primary())
+                            .wrap(),
+                    )
+                    .child(
+                        text("Não decide o problema da parada, mas mostra cada transição, fronteira e fita até você descobrir o motivo.")
+                            .font(theme::FONT_BODY)
+                            .color(theme::text_secondary())
                             .wrap(),
                     ),
             ),
