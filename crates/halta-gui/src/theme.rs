@@ -365,6 +365,39 @@ pub fn xp_close_surface(el: El) -> El {
         })
 }
 
+/// Classic Windows XP Luna glossy orange remove-row button treatment (matching `xp_close_surface`).
+pub fn xp_remove_surface(el: El) -> El {
+    el.radius(3.0)
+        .fill(Color::srgb(0xD96B16))
+        .gradient(Color::srgb(0xF5A44C), Color::srgb(0xC4560E))
+        .border(1.0, Color::srgba(0xFFFFFFDC))
+        .hover(Color::srgb(0xEA8328))
+        .box_shadow(Shadow {
+            x: 1.0,
+            y: 1.0,
+            blur: 1.0,
+            spread: 0.0,
+            color: Color::srgba(0xFFFFFF6E),
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: -1.0,
+            y: -1.0,
+            blur: 1.0,
+            spread: 0.0,
+            color: Color::srgba(0x7A2F05A8),
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 1.5,
+            spread: 0.0,
+            color: Color::srgba(0x0A152668),
+            inset: false,
+        })
+}
+
 /// Applies a classic recessed well/input box treatment (white fill, sunken 1px edge).
 pub fn sunken_input(el: El) -> El {
     el.radius(2.0)

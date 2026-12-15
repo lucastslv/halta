@@ -589,3 +589,9 @@ pub const WINDOW_CLOSE: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>"#,
 };
+
+pub const WINDOW_MINUS: Icon = Icon {
+    name: "window-minus",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M3.8 8h8.4"/>"#,
+};

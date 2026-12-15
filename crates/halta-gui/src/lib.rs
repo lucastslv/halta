@@ -916,4 +916,24 @@ mod tests {
         assert!(!rt.state.sim.is_playing);
         assert!(rt.find("sim-close").is_none());
     }
+
+    #[test]
+    fn batch_close_button_returns_to_editor() {
+        let mut state = HaltaState::default_demo();
+        scene_batch(&mut state);
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        let (cx, cy) = rt.find("batch-close").expect("batch-close button should exist");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.state.mode, AppMode::Editor);
+        assert!(rt.find("batch-close").is_none());
+    }
 }

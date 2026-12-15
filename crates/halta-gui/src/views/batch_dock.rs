@@ -3,10 +3,11 @@
 
 use halta::project::{ExpectedOutcome, ProjectFormat};
 use halta::turing::RunOutcome;
-use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
+use crate::icons;
 use crate::theme;
-use crate::views::app::HaltaState;
+use crate::views::app::{AppMode, HaltaState};
 
 /// Renders the bottom Multiple Run dock.
 pub fn batch_dock_view(state: &HaltaState) -> El {
@@ -135,6 +136,20 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
         );
     }
 
+    let close_btn = theme::xp_close_surface(
+        el().key("batch-close")
+            .role("button")
+            .label("Fechar Multiple Run")
+            .size(20.0, 20.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut HaltaState, tx: &mut Tx| {
+                s.mode = AppMode::Editor;
+                tx.instant();
+            })
+            .child(icon(&icons::WINDOW_CLOSE, 11.5).color(Color::srgb(0xFFFFFF))),
+    );
+
     let top_bar = row()
         .key("batch-top-bar")
         .w_full()
@@ -146,7 +161,13 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
         .gradient(theme::toolbar_top(), theme::toolbar_bottom())
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::bevel_light())
         .child(top_left)
-        .child(summary);
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(summary)
+                .child(close_btn),
+        );
 
     // Table header
     let mut header = row()
@@ -381,15 +402,12 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                             )
                             .hover(theme::accent_blue_soft()),
                         )
-                        .child(
+                        .child(theme::xp_remove_surface(
                             el().key(format!("batch-del-{row_idx}"))
                                 .role("button")
+                                .label(format!("Remover caso {}", row_idx + 1))
                                 .size(22.0, 22.0)
                                 .center()
-                                .radius(2.0)
-                                .fill(theme::danger_bg())
-                                .border(1.0, theme::danger_fg())
-                                .hover(theme::sim_rejected_fill())
                                 .cursor(Cursor::Pointer)
                                 .on_press(move |s: &mut HaltaState| {
                                     s.batch.remove_row(row_idx);
@@ -398,11 +416,10 @@ pub fn batch_dock_view(state: &HaltaState) -> El {
                                     }
                                 })
                                 .child(
-                                    text("✕")
-                                        .font(theme::FONT_SMALL)
-                                        .color(theme::danger_fg()),
+                                    icon(&icons::WINDOW_MINUS, 11.5)
+                                        .color(Color::srgb(0xFFFFFF)),
                                 ),
-                        ),
+                        )),
                 );
 
             rows_col = rows_col
