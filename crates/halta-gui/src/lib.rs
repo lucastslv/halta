@@ -894,4 +894,26 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_halta);
         let _ = std::fs::remove_file(&tmp_jff);
     }
+
+    #[test]
+    fn simulator_close_button_returns_to_editor_and_stops_play() {
+        let mut state = HaltaState::default_demo();
+        scene_simulator(&mut state);
+        state.sim.is_playing = true;
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, view, (1280.0, 820.0), env);
+        rt.frame(0.0);
+
+        let (cx, cy) = rt.find("sim-close").expect("sim-close button should exist");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.state.mode, AppMode::Editor);
+        assert!(!rt.state.sim.is_playing);
+        assert!(rt.find("sim-close").is_none());
+    }
 }

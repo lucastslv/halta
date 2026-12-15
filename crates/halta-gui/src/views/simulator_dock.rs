@@ -2,11 +2,11 @@
 //! live multi-tape view, NDTM frontier management, and computation trace strip.
 
 use halta::turing::{ConfigStatus, RunOutcome};
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
 use crate::icons;
 use crate::theme;
-use crate::views::app::HaltaState;
+use crate::views::app::{AppMode, HaltaState};
 use crate::views::tape_view::render_tapes;
 
 pub fn simulator_dock_view(state: &HaltaState) -> El {
@@ -113,6 +113,21 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         .child(speed_pill("spd-slow", "900ms", step_delay_ms == 900, 900));
 
     let status_pill = render_status_pill(state);
+    let close_btn = theme::xp_close_surface(
+        el().key("sim-close")
+            .role("button")
+            .label("Fechar Simulador")
+            .size(20.0, 20.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut HaltaState, tx: &mut Tx| {
+                s.sim.is_playing = false;
+                tx.cancel_wake(crate::views::app::PLAY_WAKE_KEY);
+                s.mode = AppMode::Editor;
+                tx.instant();
+            })
+            .child(icon(&icons::WINDOW_CLOSE, 11.5).color(Color::srgb(0xFFFFFF))),
+    );
 
     let top_bar = row()
         .w_full()
@@ -126,7 +141,13 @@ pub fn simulator_dock_view(state: &HaltaState) -> El {
         .gradient(theme::toolbar_top(), theme::toolbar_bottom())
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::bevel_light())
         .child(row().gap(8.0).center_y().flex_wrap().child(inputs_row).child(controls_row))
-        .child(status_pill);
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(status_pill)
+                .child(close_btn),
+        );
 
     // 2. Main dock content: left = tapes + trace, right = NDTM frontier
     let displayed_cfg = state.sim.displayed_configuration();
