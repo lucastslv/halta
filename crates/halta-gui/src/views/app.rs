@@ -2530,9 +2530,28 @@ fn render_about_modal() -> El {
                 .center_y()
                 .justify_between()
                 .child(
-                    text("Apache-2.0 · © 2026 Lucas Telles da Silva")
-                        .font(theme::FONT_SMALL)
-                        .color(theme::text_muted()),
+                    row()
+                        .gap(7.0)
+                        .center_y()
+                        .child(
+                            el().key("about-github-link")
+                                .role("link")
+                                .label("Abrir repositório do Halta no GitHub")
+                                .size(24.0, 24.0)
+                                .center()
+                                .radius(3.0)
+                                .hover(theme::hover_bg())
+                                .cursor(Cursor::Pointer)
+                                .on_press(|_: &mut HaltaState, tx: &mut Tx| {
+                                    let _ = tx.open_url("https://github.com/lucastslv/halta");
+                                })
+                                .child(icon(&icons::GITHUB, 20.0).color(theme::text_secondary())),
+                        )
+                        .child(
+                            text("Apache-2.0 · © 2026 Lucas Telles da Silva")
+                                .font(theme::FONT_SMALL)
+                                .color(theme::text_muted()),
+                        ),
                 )
                 .child(dialog_btn("about-ok", "OK", true, |s, _| {
                     s.show_about_modal = false;
