@@ -203,7 +203,7 @@ pub const COLOR_TOOL_NOTE: ColorIcon = ColorIcon {
     ],
 };
 
-// Delete tool: classic steel workstation trash can with crimson-red lid
+// Delete tool: classic steel workstation trash can (neutral metallic lid + silver body)
 const DEL_CAN_FILL: Icon = Icon {
     name: "c-del-can-fill",
     view: 16.0,
@@ -229,7 +229,7 @@ pub const COLOR_TOOL_DELETE: ColorIcon = ColorIcon {
         IconLayer { shape: &DEL_CAN_FILL, light: 0xD8DEE6FF, on_dark: 0xD8DEE6FF },
         IconLayer { shape: &DEL_CAN_GLINT, light: 0xFFFFFFCC, on_dark: 0xFFFFFFCC },
         IconLayer { shape: &DEL_CAN_STROKE, light: 0x3D4652FF, on_dark: 0x2B333DFF },
-        IconLayer { shape: &DEL_LID, light: 0xB8271EFF, on_dark: 0xF57369FF },
+        IconLayer { shape: &DEL_LID, light: 0x3A4554FF, on_dark: 0xE6ECF2FF },
     ],
 };
 
@@ -304,33 +304,45 @@ pub const COLOR_ZOOM_FIT: ColorIcon = ColorIcon {
     ],
 };
 
-// Analysis: classic magnifying glass with icy blue glass, white glint, bronze handle
-const ANA_GLASS: Icon = Icon {
-    name: "c-ana-glass",
+// Analysis: classic diagnostic checklist clipboard (steel clip + emerald check + amber warning dot)
+const ANA_BOARD_FILL: Icon = Icon {
+    name: "c-ana-board-fill",
     view: 16.0,
-    body: r#"<circle cx="6.8" cy="6.8" r="4.4" fill="currentColor"/>"#,
+    body: r#"<rect x="2.7" y="3.1" width="10.6" height="11.2" rx="1.2" fill="currentColor"/>"#,
 };
-const ANA_GLINT: Icon = Icon {
-    name: "c-ana-glint",
+const ANA_BOARD_STROKE: Icon = Icon {
+    name: "c-ana-board-stroke",
     view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" d="M4.8 5.5a2.4 2.4 0 0 1 2.4-1.3"/>"#,
+    body: r#"<rect x="2.7" y="3.1" width="10.6" height="11.2" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
 };
-const ANA_HANDLE: Icon = Icon {
-    name: "c-ana-handle",
+const ANA_CLIP: Icon = Icon {
+    name: "c-ana-clip",
     view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M10.3 10.3L13.6 13.6"/>"#,
+    body: r#"<rect x="5.3" y="1.6" width="5.4" height="2.6" rx="0.8" fill="currentColor"/>"#,
 };
-const ANA_RIM: Icon = Icon {
-    name: "c-ana-rim",
+const ANA_CHECK: Icon = Icon {
+    name: "c-ana-check",
     view: 16.0,
-    body: r#"<circle cx="6.8" cy="6.8" r="4.4" fill="none" stroke="currentColor" stroke-width="1.4"/>"#,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M4.6 7.4L5.9 8.7L8.3 6.1"/>"#,
+};
+const ANA_ALERT: Icon = Icon {
+    name: "c-ana-alert",
+    view: 16.0,
+    body: r#"<circle cx="5.9" cy="11.5" r="1.15" fill="currentColor"/>"#,
+};
+const ANA_LINES: Icon = Icon {
+    name: "c-ana-lines",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" d="M9.6 7.5h1.8M8.4 11.5h3.0"/>"#,
 };
 pub const COLOR_ANALYSIS: ColorIcon = ColorIcon {
     layers: &[
-        IconLayer { shape: &ANA_GLASS, light: 0xCBE5FCFF, on_dark: 0xCBE5FCFF },
-        IconLayer { shape: &ANA_GLINT, light: 0xFFFFFFEE, on_dark: 0xFFFFFFEE },
-        IconLayer { shape: &ANA_HANDLE, light: 0x9C5F1CFF, on_dark: 0xE6A756FF },
-        IconLayer { shape: &ANA_RIM, light: 0x254770FF, on_dark: 0xDCEBFCFF },
+        IconLayer { shape: &ANA_BOARD_FILL, light: 0xFFFFFFFF, on_dark: 0xFFFFFFFF },
+        IconLayer { shape: &ANA_BOARD_STROKE, light: 0x354354FF, on_dark: 0x1E2A38FF },
+        IconLayer { shape: &ANA_CLIP, light: 0x31527AFF, on_dark: 0x4E75A3FF },
+        IconLayer { shape: &ANA_CHECK, light: 0x1D8342FF, on_dark: 0x1D8342FF },
+        IconLayer { shape: &ANA_ALERT, light: 0xD67A12FF, on_dark: 0xD67A12FF },
+        IconLayer { shape: &ANA_LINES, light: 0x627082FF, on_dark: 0x627082FF },
     ],
 };
 
